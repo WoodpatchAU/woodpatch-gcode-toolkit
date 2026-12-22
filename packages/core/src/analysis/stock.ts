@@ -4,11 +4,13 @@
 /**
  * Stock, and the moves that would crash into it (ADR-0054).
  *
- * The operator describes the stock on the table as shapes in the coordinates the path
- * is drawn in: positions as interpreted, which with no work offsets supplied are G54's
- * (the usual work zero). The stock is fixed to the table, so a G92 or G55 shift moves
- * the program, not the stock. Only boxes for now; the
- * shape type is a tagged union so cylinders, spheres and prisms can follow.
+ * The operator describes the stock on the table as shapes in the program's starting
+ * work frame: positions as interpreted with no work offsets supplied, which are G54's
+ * (the usual work zero). The stock is fixed to the table, and how a G55, G92 or G53
+ * position relates to G54 isn't known, so a move ending in any other frame isn't
+ * judged: one info diagnostic counts those rapids. Nor is a position on an axis the
+ * program hasn't commanded yet (the interpreter assumes 0 there). Only boxes for now;
+ * the shape type is a tagged union so cylinders, spheres and prisms can follow.
  *
  * `checkStock` flags RAPIDS that reach into stock. A feed move into stock is cutting,
  * which is the point, so it is never flagged. The tool is a vertical cylinder of the
@@ -17,12 +19,13 @@
  * Below a box's bottom counts too, since the shank above the tip would pass through
  * it. Touching is not a collision, so a bit parked against the stock stays quiet.
  *
- * Like the travel check, messages give numbers, the line and the shape's own name,
- * never program text.
+ * Like the travel check, messages give numbers, the line and the shape's own name
+ * (capped and JSON-escaped), never program text.
  */
 
 import type { Diagnostic } from '../syntax/types.js';
-import type { Step } from '../interp/types.js';
+import { PLANE_AXES } from '../interp/planes.js';
+import type { Step, TravelFrame } from '../interp/types.js';
 
 /** A point or a size along X, Y and Z, in millimetres. */
 export interface Xyz {
@@ -52,13 +55,17 @@ export interface StockCheckOptions {
   /** The cutter's radius, mm. 0 (the default) checks the tool's centre line only. */
   readonly toolRadius?: number;
   /**
-   * True when the steps were interpreted from where the machine really is when the
-   * program starts (`interpret`'s `start` option). The program doesn't say, so by
-   * default the first move's start is the interpreter's assumption, and only where
-   * that move ENDS is checked.
+   * True when the steps were interpreted from where the machine really is, in the work
+   * frame, when the program starts (`interpret`'s `start` option). The program doesn't
+   * say, so by default the start is the interpreter's assumption: an axis the program
+   * hasn't commanded yet isn't a known place, and a move starting from one is judged
+   * only where it ENDS.
    */
   readonly startKnown?: boolean;
-  /** At most this many collisions are reported one by one; the rest are counted. */
+  /**
+   * At most this many collisions are reported one by one; the rest are counted. A whole
+   * number, 1 or more. Default 100.
+   */
   readonly maxReports?: number;
 }
 
@@ -66,9 +73,21 @@ export interface StockCheckOptions {
 const EPS = 1e-6;
 const DEFAULT_MAX_REPORTS = 100;
 
+/** The interpreter's frame id for the starting position (TravelFrame.ids). */
+const START_ID = 0;
+/** Its id for positions under the offsets in force when the program starts. */
+const START_OFFSETS_ID = 1;
+/** Longest box name a message carries. */
+const MAX_NAME_IN_MESSAGE = 64;
+
 const num = (v: number): string => String(Math.round(v * 1000) / 1000);
 const finite = (p: Xyz): boolean =>
   Number.isFinite(p.X) && Number.isFinite(p.Y) && Number.isFinite(p.Z);
+/** A box's name as a message shows it: capped, and quoted with every control escaped. */
+const quoted = (name: string): string =>
+  JSON.stringify(
+    name.length > MAX_NAME_IN_MESSAGE ? `${name.slice(0, MAX_NAME_IN_MESSAGE)}…` : name,
+  );
 
 /**
  * What's wrong with a set of shapes, as messages (empty: fine). Every number must be
@@ -90,6 +109,12 @@ export function validateStock(shapes: readonly StockShape[]): string[] {
     if (!s.size || !finite(s.size)) problems.push(`${label}: its size isn't three finite numbers`);
     else if (!(s.size.X > 0 && s.size.Y > 0 && s.size.Z > 0)) {
       problems.push(`${label}: its length, width and height must all be above zero`);
+    } else if (
+      s.min &&
+      finite(s.min) &&
+      !finite({ X: s.min.X + s.size.X, Y: s.min.Y + s.size.Y, Z: s.min.Z + s.size.Z })
+    ) {
+      problems.push(`${label}: its far corner isn't a finite number`);
     }
   });
   return problems;
@@ -109,7 +134,8 @@ function footprintDistance(b: StockBox, x: number, y: number): number {
 
 /**
  * How a straight move from `a` to `b` (mm) meets a box with a tool of radius
- * `r`: null if it doesn't, else the point of deepest overlap and the tip's Z there.
+ * `r`: null if it doesn't, else how far the tool's circle reaches into the footprint at
+ * most (`overlap`), and the point where the tip is lowest while it overlaps (`at`).
  */
 export function rapidHitsBox(
   a: Xyz,
@@ -154,12 +180,31 @@ export function rapidHitsBox(
   const tBest = d === f(lo) ? lo : d === f(hi) ? hi : best;
   const overlap = r - d; // how far the tool's circle reaches into the footprint
   if (!(overlap > EPS)) return null;
-  return { at: at(tBest), overlap };
+  // Where the tool overlaps is an interval of t round tBest (a sublevel set of a convex
+  // function). Report its deepest point, the tip's lowest there, not where it enters:
+  // on a plunge the overlap is the same all the way down.
+  const inside = (t: number): boolean => r - f(t) > EPS;
+  const edge = (from: number, to: number): number => {
+    if (inside(to)) return to;
+    let a = from; // inside
+    let b = to; // outside
+    for (let i = 0; i < 60; i++) {
+      const m = (a + b) / 2;
+      if (inside(m)) a = m;
+      else b = m;
+    }
+    return a;
+  };
+  const t0 = edge(tBest, lo);
+  const t1 = edge(tBest, hi);
+  const deepest = at(t0).Z <= at(t1).Z ? at(t0) : at(t1);
+  return { at: deepest, overlap };
 }
 
 /**
- * One straight move or arc, as the stock check needs it: where it starts and ends and
- * whether it's a rapid. The first move in a sequence is the program's first motion.
+ * One straight move or arc, as the stock check needs it: where it starts and ends,
+ * whether it's a rapid, and what's known of those places. The first move in a sequence
+ * is the program's first motion.
  */
 export interface StockMove {
   readonly rapid: boolean;
@@ -167,29 +212,73 @@ export interface StockMove {
   readonly to: Xyz;
   readonly line: number;
   readonly file?: string;
+  /**
+   * False when `from` isn't a known place in the stock's frame (an axis not commanded
+   * yet, say): the move is then judged only where it ends. Default true, except for the
+   * first move without `startKnown`.
+   */
+  readonly fromKnown?: boolean;
+  /** False when `to` has an axis not commanded yet: the move isn't judged. Default true. */
+  readonly toKnown?: boolean;
+  /**
+   * True when `to` is in another frame than the stock's (after G55, G92 or G53, say):
+   * not judged, and counted in one info diagnostic if it's a rapid.
+   */
+  readonly apart?: boolean;
+}
+
+type Known = 'known' | 'unset' | 'apart';
+
+/** What's known of a step's endpoint in the stock's frame, from its TravelFrame. */
+function endpoint(frame: TravelFrame | undefined, startKnown: boolean): Known {
+  if (!frame) return 'apart';
+  let unset = false;
+  for (const a of ['X', 'Y', 'Z'] as const) {
+    // A machine position (G53) isn't comparable with a work one when the offsets aren't
+    // known, nor is a position under cutter compensation, whose real path is offset.
+    if (frame.pinned.includes(a)) return 'apart';
+    if (frame.compensated && PLANE_AXES[frame.compensated].includes(a)) return 'apart';
+    const id = frame.ids[a];
+    if (id === START_OFFSETS_ID) continue;
+    if (id === START_ID) {
+      if (!startKnown) unset = true;
+      continue;
+    }
+    return 'apart';
+  }
+  return unset ? 'unset' : 'known';
 }
 
 /**
  * Checks a program's rapids (from `interpret`) against the stock. Returns one warning
  * per rapid that reaches into a shape (the first shape it meets, in the order given),
- * up to `maxReports`, then one more counting the rest. Throws on invalid shapes or
- * options: see `validateStock`.
+ * up to `maxReports`, then one more counting the rest, and one info diagnostic counting
+ * rapids that end outside the stock's frame and so weren't checked. Throws on invalid
+ * shapes or options: see `validateStock`.
  */
 export function checkStock(
   steps: readonly Step[],
   shapes: readonly StockShape[],
   options: StockCheckOptions = {},
 ): Diagnostic[] {
+  const startKnown = options.startKnown === true;
   function* moves(): Generator<StockMove> {
+    // What was known where the previous move ended: at first, the start position.
+    let before: Known = startKnown ? 'known' : 'unset';
     for (const s of steps) {
       if (s.kind === 'linear' || s.kind === 'arc') {
+        const after = endpoint(s.frame, startKnown);
         yield {
           rapid: s.kind === 'linear' && s.rapid,
           from: s.from,
           to: s.to,
           line: s.line,
           ...(s.file !== undefined ? { file: s.file } : {}),
+          fromKnown: before === 'known',
+          toKnown: after === 'known',
+          apart: after === 'apart',
         };
+        before = after;
       }
     }
   }
@@ -213,18 +302,36 @@ export function checkStockMoves(
     throw new TypeError('checkStock: toolRadius must be a finite number, 0 or more');
   }
   const max = options.maxReports ?? DEFAULT_MAX_REPORTS;
+  if (!(Number.isInteger(max) && max >= 1)) {
+    throw new TypeError('checkStock: maxReports must be a whole number, 1 or more');
+  }
   const out: Diagnostic[] = [];
   if (shapes.length === 0) return out;
   let extra = 0;
+  let apart = 0;
+  let firstApart: StockMove | null = null;
   let first = true;
   for (const step of moves) {
     const isFirst = first;
     first = false;
+    // A move from anywhere: a NaN would make every comparison false, so the move would
+    // pass as clear. Refuse it rather than fail open.
+    if (!finite(step.from) || !finite(step.to)) {
+      throw new TypeError(`checkStock: the move on line ${step.line} isn't finite numbers`);
+    }
     if (!step.rapid) continue;
+    if (step.apart === true) {
+      apart++;
+      firstApart ??= step;
+      continue;
+    }
+    if (step.toKnown === false) continue;
     const to: Xyz = step.to;
-    // The first move's start is the interpreter's assumption unless the caller says
-    // it's real: otherwise only where it ends is a known place.
-    const from: Xyz = isFirst && !options.startKnown ? to : step.from;
+    // Where the move starts is known only if the caller says so: the first move's start
+    // is the interpreter's assumption unless `startKnown`. Otherwise only where it ends
+    // is a known place.
+    const fromKnown = step.fromKnown !== false && !(isFirst && !options.startKnown);
+    const from: Xyz = fromKnown ? step.from : to;
     for (const box of shapes) {
       const hit = rapidHitsBox(from, to, box, r);
       if (!hit) continue;
@@ -237,7 +344,7 @@ export function checkStockMoves(
       out.push({
         severity: 'warning',
         code: 'STOCK_RAPID_COLLISION',
-        message: `a rapid reaches into the stock "${box.name}"${reach}: at X${num(hit.at.X)} Y${num(hit.at.Y)} the tip is at Z${num(hit.at.Z)}, ${num(top - hit.at.Z)} below its top (Z${num(top)})`,
+        message: `a rapid reaches into the stock ${quoted(box.name)}${reach}: at X${num(hit.at.X)} Y${num(hit.at.Y)} the tip is at Z${num(hit.at.Z)}, ${num(top - hit.at.Z)} below its top (Z${num(top)})`,
         line: step.line,
         ...(step.file !== undefined ? { file: step.file } : {}),
       });
@@ -252,6 +359,18 @@ export function checkStockMoves(
       message: `and ${extra} more rapids reach into the stock`,
       line: last.line,
       ...(last.file !== undefined ? { file: last.file } : {}),
+    });
+  }
+  if (firstApart) {
+    out.push({
+      severity: 'info',
+      code: 'STOCK_NOT_CHECKED',
+      message:
+        apart === 1
+          ? "this rapid wasn't checked against the stock: it ends in another work frame (after G55, G92, G53 or under cutter compensation), whose place relative to the stock isn't known"
+          : `${apart} rapids, the first on this line, weren't checked against the stock: they end in another work frame (after G55, G92, G53 or under cutter compensation), whose place relative to the stock isn't known`,
+      line: firstApart.line,
+      ...(firstApart.file !== undefined ? { file: firstApart.file } : {}),
     });
   }
   return out;

@@ -4000,9 +4000,16 @@ operator knows where the stock is.
 
 **Decision.**
 
-- **Stock is shapes the caller supplies**, in the coordinates the path is drawn in:
+- **Stock is shapes the caller supplies**, in the program's starting work frame:
   positions as interpreted, which are G54's when no work offsets are supplied. The stock
-  is fixed to the table, so a G92 or G55 shift moves the program, not the stock.
+  is fixed to the table, but how a position after G55, G92 or G53, or under cutter
+  compensation, relates to that frame isn't known. So the check reads each move's
+  `TravelFrame` (ADR-0041) and judges a position only where every axis carries the
+  starting offsets' id. A rapid ending anywhere else isn't judged, and one info
+  diagnostic (`STOCK_NOT_CHECKED`) counts those rapids from the first one's line. Even a
+  return to G54 after G55 is skipped, since the interpreter can't tell the offsets came
+  back unchanged. A skipped check can miss a crash, but it never invents one (reviewer,
+  2026-11-17).
 - **Boxes only for now:** square to the axes, placed by the lowest corner, sized along
   X, Y and Z. `StockShape` is a tagged union (`kind: 'box'`) so that cylinders, spheres
   and other prisms can join it without breaking callers. `validateStock` names what's
@@ -4019,15 +4026,20 @@ operator knows where the stock is.
   - compare that with the radius.
     Touching is not a collision, so a bit parked against the stock stays quiet. The radius
     defaults to 0, the centre line, because a program doesn't say what cutter it uses.
-- **The first move's start is the interpreter's assumption**, not a real place, so only
-  where that move ends is checked, unless the caller interpreted from the machine's real
-  start and says so (`startKnown`).
+- **An axis the program hasn't commanded yet is the interpreter's assumption** (0), not
+  a real place. A move ending with such an axis isn't judged. A move starting from one
+  is judged only where it ends. So the usual CAM opening, X and Y first and then Z down
+  to a clearance height, is quiet. The first move's start is likewise unknown, unless
+  the caller interpreted from the machine's real start and says so (`startKnown`).
 - **`checkStockMoves` takes plain moves** (from, to, whether a rapid, the line), so a
   caller holding only a drawn path, like the playground, runs the same check.
   `checkStock` is that check on the interpreter's steps.
-- **One warning per rapid**, naming the first box it meets, up to a cap (100), then one
-  counting the rest. Like the travel check, the message gives numbers, the line and the
-  shape's own name, never program text.
+- **One warning per rapid**, naming the first box it meets, up to a cap (100, or a whole
+  number of 1 or more), then one counting the rest. The point given is the tip's lowest
+  while the tool overlaps, so a plunge reports its depth, not its entry. Like the travel
+  check, the message gives numbers, the line and the shape's own name, capped at 64
+  characters and JSON-escaped, never program text. A move that isn't finite numbers is
+  refused, not passed as clear.
 
 **Consequences.** The viewer and playground (next) let the operator place boxes, show
 them, and list these warnings. A tool that isn't a straight cylinder (a holder wider than
