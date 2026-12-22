@@ -25,6 +25,7 @@ export {
   checkStock,
   checkStockMoves,
   rapidHitsBox,
+  stockMoves,
   validateStock,
   type StockBox,
   type StockCheckOptions,
