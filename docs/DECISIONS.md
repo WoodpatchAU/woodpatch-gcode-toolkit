@@ -4076,10 +4076,14 @@ operator knows where the stock is.
   loads it as JSON. A loaded file is untrusted: capped at 64 KB, at most 50 boxes, and
   every field checked before use, corners and sizes within ±100 m (finite isn't enough:
   1e308 would break the framing). Ids stay ones the next load accepts. Collisions join
-  the diagnostics list. Beside the result the panel says "Tool radius 0: the centre line
-  only" when it is, so a clean check isn't read as safe for the bit, and notes rapids
-  in another work frame that weren't checked. Box names reach the page as text only. A
-  Measure button toggles the measurements.
+  the diagnostics list. The panel's result never reads as all clear when not everything
+  was looked at (reviewer, 2026-12-23): with no rapid judged it says only "No rapid
+  could be checked", and why; otherwise it says how many rapids were checked and how
+  many weren't, from `stockRapidCounts` (the worker's rapids by what the check does
+  with them). It adds "Tool radius 0: the centre line only" when it is, so a clean
+  check isn't read as safe for the bit. Box names reach the page as text only. A
+  Measure button toggles the measurements. The panel has a grid row of its own in the
+  left pane, so it can't overflow under the editor.
 
 **Consequences.** The operator can place boxes, show them, and see these warnings. A tool that isn't a straight cylinder (a holder wider than
 the cutter, say) isn't modelled. Give the larger radius if it matters. Other shapes,

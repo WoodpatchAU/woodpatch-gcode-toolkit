@@ -47,3 +47,32 @@ export function stockCollisions(
   }
   return checkStockMoves(moves(), shapes, options);
 }
+
+/** How many of a program's rapids the stock check judges, and why the rest aren't. */
+export interface StockRapidCounts {
+  /** Every rapid in the program. */
+  readonly total: number;
+  /** Rapids judged against the stock: they end in the starting work frame. */
+  readonly judged: number;
+  /** Rapids ending in another work frame (G55, G92, G53, cutter compensation). */
+  readonly apart: number;
+  /** Rapids ending where the program hasn't set every axis yet (X, Y or Z unset). */
+  readonly unset: number;
+}
+
+/**
+ * Counts `stockCollisions`'s rapids by what it does with them, so a page never reads
+ * "nothing reaches into the stock" as all clear when nothing was looked at. It depends
+ * on the program alone, not on the shapes.
+ */
+export function stockRapidCounts(p: LoadedProgram): StockRapidCounts {
+  const r = p.rapids;
+  let judged = 0;
+  let apart = 0;
+  for (let i = 0; i < r.count; i++) {
+    const f = r.flags[i] as number;
+    if ((f & RAPID_APART) !== 0) apart++;
+    else if ((f & RAPID_TO_KNOWN) !== 0) judged++;
+  }
+  return { total: r.count, judged, apart, unset: r.count - judged - apart };
+}

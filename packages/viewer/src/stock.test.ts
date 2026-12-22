@@ -5,7 +5,7 @@ import { checkStock, interpret, parse, type StockBox } from '@woodpatch/gcode-co
 import { Mesh } from 'three';
 import { CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
 import { describe, expect, it } from 'vitest';
-import { loadProgram, stockBounds, stockCollisions } from './index.js';
+import { loadProgram, stockBounds, stockCollisions, stockRapidCounts } from './index.js';
 import { buildDimensions, buildStock, disposeGroup, fmt } from './overlays.js';
 
 const BLOCK: StockBox = {
@@ -45,6 +45,28 @@ describe('stockCollisions: the core check on a loaded path', () => {
     // The assumed start (0, 0, 0) is on the block's top edge; the first move leaves it.
     expect(stockCollisions(loadProgram('G0 X50 Y25 Z-5\n'), [BLOCK])).toHaveLength(1);
     expect(stockCollisions(loadProgram('G0 X-10 Y25 Z-5\n'), [BLOCK])).toEqual([]);
+  });
+});
+
+describe('stockRapidCounts: what the check judged, so a page never claims too much', () => {
+  it('splits the rapids into judged, in another frame, and with an axis not yet set', () => {
+    // Line 1 leaves Z unset; 2 and 3 are judged; 5 and 6 are after G55.
+    const src = 'G0 X50 Y25\nG0 Z5\nG0 Z-5\nG55\nG0 X110\nG0 Y10\nG1 X0 F500\n';
+    const p = loadProgram(src);
+    expect(stockRapidCounts(p)).toEqual({ total: 5, judged: 2, apart: 2, unset: 1 });
+    // The core counts the same rapids as not checked.
+    const info = stockCollisions(p, [BLOCK]).find((d) => d.code === 'STOCK_NOT_CHECKED');
+    expect(info?.message).toMatch(/^2 rapids/);
+  });
+
+  it('judges every rapid after an ordinary header with a tool change', () => {
+    const src = 'G17 G21 G40 G49 G80 G90 G54\nT1 M6\nG43 H1\nG0 X-10 Y25 Z5\nG0 Z-5\n';
+    expect(stockRapidCounts(loadProgram(src))).toEqual({
+      total: 2,
+      judged: 2,
+      apart: 0,
+      unset: 0,
+    });
   });
 });
 

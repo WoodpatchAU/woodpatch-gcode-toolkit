@@ -2,7 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 import { validateStock, type Diagnostic, type StockBox } from '@woodpatch/gcode-core';
-import { stockCollisions, type LoadedProgram, type StockItem } from '@woodpatch/gcode-viewer';
+import {
+  stockCollisions,
+  stockRapidCounts,
+  type LoadedProgram,
+  type StockItem,
+  type StockRapidCounts,
+} from '@woodpatch/gcode-viewer';
 
 /**
  * The Stock panel (ADR-0054): boxes on the table, each with its own visibility and
@@ -34,6 +40,48 @@ export const MAX_NAME = 80;
  * enough: 1e308 would push the framing to Infinity on every load until deleted.
  */
 export const MAX_COORD = 100_000;
+/**
+ * The panel's one-line result. It never reads as all clear when nothing, or not
+ * everything, was looked at: it says how many rapids were checked and how many weren't
+ * (reviewer, 2026-12-23). `collisions` is how many were reported one by one, and `more`
+ * says the cap was reached.
+ */
+export function stockMessage(
+  c: StockRapidCounts,
+  collisions: number,
+  more: boolean,
+  toolRadius: number,
+): string {
+  const rapids = (k: number) => `${k} ${k === 1 ? 'rapid' : 'rapids'}`;
+  const notChecked = c.total - c.judged;
+  // "they": the rapids not checked (or, with none checked, all of them).
+  const why =
+    c.apart > 0 && c.unset > 0
+      ? 'they end in another work frame (G55, G92, G53, cutter compensation) or before the program sets X, Y and Z'
+      : c.apart > 0
+        ? 'they end in another work frame (G55, G92, G53, cutter compensation)'
+        : 'they end before the program sets X, Y and Z';
+  if (c.total === 0) return 'The program has no rapids to check.';
+  if (c.judged === 0) return `No rapid could be checked: ${why}.`;
+  const parts: string[] = [];
+  if (collisions > 0) {
+    parts.push(
+      `${collisions}${more ? '+' : ''} ${collisions === 1 && !more ? 'rapid reaches' : 'rapids reach'} into the stock: see the diagnostics.`,
+    );
+  } else {
+    parts.push(
+      c.judged === 1
+        ? "The one rapid checked doesn't reach into the visible stock."
+        : `None of the ${c.judged} rapids checked reaches into the visible stock.`,
+    );
+  }
+  if (notChecked > 0)
+    parts.push(`${rapids(notChecked)} ${notChecked === 1 ? "wasn't" : "weren't"} checked: ${why}.`);
+  // A clean check at radius 0 isn't "safe for this bit".
+  if (toolRadius === 0) parts.push('Tool radius 0: the centre line only.');
+  return parts.join(' ');
+}
+
 /** Ids are "s" and a number up to this; a larger imported one is skipped by nextId. */
 const MAX_ID_NUMBER = 999_999;
 /** A saved stock file is tiny; anything bigger isn't one. */
@@ -188,20 +236,9 @@ export function installStockPanel(host: StockHost): {
       );
       host.collisionsChanged(found);
       const n = found.filter((d) => d.code === 'STOCK_RAPID_COLLISION').length;
-      const more = found.find((d) => d.code === 'STOCK_RAPID_COLLISION_MORE');
-      const skipped = found.find((d) => d.code === 'STOCK_NOT_CHECKED');
-      const parts: string[] = [];
-      if (shapes.length > 0) {
-        parts.push(
-          n === 0
-            ? 'No rapid reaches into the visible stock.'
-            : `${n}${more ? '+' : ''} ${n === 1 && !more ? 'rapid reaches' : 'rapids reach'} into the stock: see the diagnostics.`,
-        );
-        // A clean check at radius 0 isn't "safe for this bit".
-        if (state.toolRadius === 0) parts.push('Tool radius 0: the centre line only.');
-        if (skipped) parts.push("Some rapids are in another work frame and weren't checked.");
-      }
-      msg.textContent = parts.join(' ');
+      const more = found.some((d) => d.code === 'STOCK_RAPID_COLLISION_MORE');
+      msg.textContent =
+        p && shapes.length > 0 ? stockMessage(stockRapidCounts(p), n, more, state.toolRadius) : '';
     };
     if (now) run();
     else timer = setTimeout(run, 150);

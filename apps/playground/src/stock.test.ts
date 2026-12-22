@@ -7,6 +7,7 @@ import {
   nextId,
   parseStock,
   serialiseStock,
+  stockMessage,
   type StockState,
 } from './stock.js';
 
@@ -81,5 +82,45 @@ describe('coordinates', () => {
     expect(parseStock(withBox({ min: { X: 1e308, Y: 0, Z: 0 } }))).toMatch(/within/);
     expect(parseStock(withBox({ size: { X: MAX_COORD + 1, Y: 1, Z: 1 } }))).toMatch(/within/);
     expect(parseStock(withBox({ min: { X: -MAX_COORD, Y: 0, Z: 0 } }))).not.toBeTypeOf('string');
+  });
+});
+
+describe('the panel message never reads as all clear when not everything was checked', () => {
+  const counts = (judged: number, apart: number, unset = 0) => ({
+    total: judged + apart + unset,
+    judged,
+    apart,
+    unset,
+  });
+
+  it('with nothing judged, says only that', () => {
+    expect(stockMessage(counts(0, 5), 0, false, 3)).toBe(
+      'No rapid could be checked: they end in another work frame (G55, G92, G53, cutter compensation).',
+    );
+    expect(stockMessage(counts(0, 0, 2), 0, false, 3)).toBe(
+      'No rapid could be checked: they end before the program sets X, Y and Z.',
+    );
+    expect(stockMessage(counts(0, 0), 0, false, 3)).toBe('The program has no rapids to check.');
+  });
+
+  it('with some judged, counts both', () => {
+    expect(stockMessage(counts(12, 4), 0, false, 3)).toBe(
+      "None of the 12 rapids checked reaches into the visible stock. 4 rapids weren't checked: they end in another work frame (G55, G92, G53, cutter compensation).",
+    );
+    expect(stockMessage(counts(1, 1, 1), 0, false, 3)).toBe(
+      "The one rapid checked doesn't reach into the visible stock. 2 rapids weren't checked: they end in another work frame (G55, G92, G53, cutter compensation) or before the program sets X, Y and Z.",
+    );
+    expect(stockMessage(counts(3, 0, 1), 0, false, 3)).toBe(
+      "None of the 3 rapids checked reaches into the visible stock. 1 rapid wasn't checked: they end before the program sets X, Y and Z.",
+    );
+  });
+
+  it('reports collisions, the cap, and the radius-0 caveat', () => {
+    expect(stockMessage(counts(5, 0), 1, false, 0)).toBe(
+      '1 rapid reaches into the stock: see the diagnostics. Tool radius 0: the centre line only.',
+    );
+    expect(stockMessage(counts(500, 2), 100, true, 3)).toMatch(
+      /^100\+ rapids reach into the stock: see the diagnostics\. 2 rapids weren't checked/,
+    );
   });
 });
