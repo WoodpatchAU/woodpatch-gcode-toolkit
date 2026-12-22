@@ -214,8 +214,8 @@ export interface StockMove {
   readonly file?: string;
   /**
    * False when `from` isn't a known place in the stock's frame (an axis not commanded
-   * yet, say): the move is then judged only where it ends. Default true, except for the
-   * first move without `startKnown`.
+   * yet, say): the move is then judged only where it ends. When absent: true, except for
+   * the first move in the sequence without `startKnown`.
    */
   readonly fromKnown?: boolean;
   /** False when `to` has an axis not commanded yet: the move isn't judged. Default true. */
@@ -261,28 +261,38 @@ export function checkStock(
   shapes: readonly StockShape[],
   options: StockCheckOptions = {},
 ): Diagnostic[] {
+  return checkStockMoves(stockMoves(steps, options), shapes, options);
+}
+
+/**
+ * A program's motion steps as the stock check takes them, each with what's known of its
+ * ends in the stock's frame (see `StockMove`). `checkStock` is `checkStockMoves` on
+ * these; a caller that re-checks as the stock changes (the viewer) keeps them instead
+ * of the steps.
+ */
+export function* stockMoves(
+  steps: readonly Step[],
+  options: Pick<StockCheckOptions, 'startKnown'> = {},
+): Generator<StockMove> {
   const startKnown = options.startKnown === true;
-  function* moves(): Generator<StockMove> {
-    // What was known where the previous move ended: at first, the start position.
-    let before: Known = startKnown ? 'known' : 'unset';
-    for (const s of steps) {
-      if (s.kind === 'linear' || s.kind === 'arc') {
-        const after = endpoint(s.frame, startKnown);
-        yield {
-          rapid: s.kind === 'linear' && s.rapid,
-          from: s.from,
-          to: s.to,
-          line: s.line,
-          ...(s.file !== undefined ? { file: s.file } : {}),
-          fromKnown: before === 'known',
-          toKnown: after === 'known',
-          apart: after === 'apart',
-        };
-        before = after;
-      }
+  // What was known where the previous move ended: at first, the start position.
+  let before: Known = startKnown ? 'known' : 'unset';
+  for (const s of steps) {
+    if (s.kind === 'linear' || s.kind === 'arc') {
+      const after = endpoint(s.frame, startKnown);
+      yield {
+        rapid: s.kind === 'linear' && s.rapid,
+        from: s.from,
+        to: s.to,
+        line: s.line,
+        ...(s.file !== undefined ? { file: s.file } : {}),
+        fromKnown: before === 'known',
+        toKnown: after === 'known',
+        apart: after === 'apart',
+      };
+      before = after;
     }
   }
-  return checkStockMoves(moves(), shapes, options);
 }
 
 /**
@@ -327,10 +337,10 @@ export function checkStockMoves(
     }
     if (step.toKnown === false) continue;
     const to: Xyz = step.to;
-    // Where the move starts is known only if the caller says so: the first move's start
-    // is the interpreter's assumption unless `startKnown`. Otherwise only where it ends
-    // is a known place.
-    const fromKnown = step.fromKnown !== false && !(isFirst && !options.startKnown);
+    // Where the move starts, if the move doesn't say: the first move's start is the
+    // interpreter's assumption unless `startKnown`. Where it isn't known, only where the
+    // move ends is a known place.
+    const fromKnown = step.fromKnown ?? !(isFirst && !options.startKnown);
     const from: Xyz = fromKnown ? step.from : to;
     for (const box of shapes) {
       const hit = rapidHitsBox(from, to, box, r);

@@ -4032,8 +4032,11 @@ operator knows where the stock is.
   to a clearance height, is quiet. The first move's start is likewise unknown, unless
   the caller interpreted from the machine's real start and says so (`startKnown`).
 - **`checkStockMoves` takes plain moves** (from, to, whether a rapid, the line), so a
-  caller holding only a drawn path, like the playground, runs the same check.
-  `checkStock` is that check on the interpreter's steps.
+  caller that keeps moves rather than steps runs the same check. `stockMoves` gives a
+  program's moves with what's known of each end already resolved, and `checkStock` is
+  `checkStockMoves` on them. The viewer keeps that list, not its drawn vertices: a drawn
+  path joins points the machine may never travel between, such as a park at an unknown
+  home.
 - **One warning per rapid**, naming the first box it meets, up to a cap (100, or a whole
   number of 1 or more), then one counting the rest. The point given is the tip's lowest
   while the tool overlaps, so a plunge reports its depth, not its entry. Like the travel

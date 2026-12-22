@@ -8,6 +8,7 @@ import {
   interpret,
   parse,
   rapidHitsBox,
+  stockMoves,
   validateStock,
   type Diagnostic,
   type StockBox,
@@ -189,6 +190,26 @@ describe('checkStockMoves: the same check on moves from anywhere', () => {
     );
     expect(checkStockMoves(moves, [BLOCK])).toEqual(checkStock(steps, [BLOCK]));
     expect(lines(checkStockMoves(moves, [BLOCK]))).toEqual([3, 5]);
+  });
+
+  it('stockMoves carries what is known, so its rapids alone give the same result', () => {
+    const src = 'G0 X50 Y25\nG1 Z5 F500\nG0 X-10\nG0 Z-5\nG0 X110\nG55\nG0 X50\n';
+    const steps = interpret(parse(src)).steps;
+    const all = [...stockMoves(steps)];
+    expect(all.map((m) => [m.line, m.fromKnown, m.toKnown, m.apart])).toEqual([
+      [1, false, false, false], // Z not yet commanded
+      [2, false, true, false],
+      [3, true, true, false],
+      [4, true, true, false],
+      [5, true, true, false],
+      [7, true, false, true], // after G55
+    ]);
+    const rapids = all.filter((m) => m.rapid);
+    expect(checkStockMoves(rapids, [BLOCK])).toEqual(checkStock(steps, [BLOCK]));
+    expect(checkStock(steps, [BLOCK]).map((d) => [d.code, d.line])).toEqual([
+      ['STOCK_RAPID_COLLISION', 5],
+      ['STOCK_NOT_CHECKED', 7],
+    ]);
   });
 });
 
