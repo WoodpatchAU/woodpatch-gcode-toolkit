@@ -9,7 +9,14 @@
  * (the usual work zero). The stock is fixed to the table, and how a G55, G92 or G53
  * position relates to G54 isn't known, so a move ending in any other frame isn't
  * judged: one info diagnostic counts those rapids. Nor is a position on an axis the
- * program hasn't commanded yet (the interpreter assumes 0 there). Only boxes for now;
+ * program hasn't commanded yet (the interpreter assumes 0 there).
+ *
+ * A tool length change (M6, M6.1, G43, G49) doesn't set a move apart. A tool length
+ * offset makes the programmed Z the TIP's Z in the work frame, whichever tool is in,
+ * and the tip in the work frame is what this compares with the stock. That ASSUMES the
+ * tool lengths are set correctly on the machine: a wrong one is a crash this can't see.
+ *
+ * Only boxes for now;
  * the shape type is a tagged union so cylinders, spheres and prisms can follow.
  *
  * `checkStock` flags RAPIDS that reach into stock. A feed move into stock is cutting,
@@ -73,7 +80,7 @@ export interface StockCheckOptions {
 const EPS = 1e-6;
 const DEFAULT_MAX_REPORTS = 100;
 
-/** The interpreter's frame id for the starting position (TravelFrame.ids). */
+/** The interpreter's frame id for the starting position (TravelFrame.work). */
 const START_ID = 0;
 /** Its id for positions under the offsets in force when the program starts. */
 const START_OFFSETS_ID = 1;
@@ -238,7 +245,8 @@ function endpoint(frame: TravelFrame | undefined, startKnown: boolean): Known {
     // known, nor is a position under cutter compensation, whose real path is offset.
     if (frame.pinned.includes(a)) return 'apart';
     if (frame.compensated && PLANE_AXES[frame.compensated].includes(a)) return 'apart';
-    const id = frame.ids[a];
+    // The work frame, not the full id: a tool length change keeps it (see TravelFrame.work).
+    const id = frame.work[a];
     if (id === START_OFFSETS_ID) continue;
     if (id === START_ID) {
       if (!startKnown) unset = true;
