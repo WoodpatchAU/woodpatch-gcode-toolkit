@@ -126,6 +126,43 @@ describe('checkStock: which rapids reach into the stock', () => {
     expect(ds.map((d) => d.code)).toEqual(['STOCK_NOT_CHECKED']);
   });
 
+  describe('a tool length change keeps the work frame (it assumes the lengths are set right)', () => {
+    // Six rapids, two of which reach into the block: line 3 (across it) and 6 (a plunge).
+    const BODY = 'G0 X-10 Y25 Z5\nG0 Z-5\nG0 X110\nG0 Z5\nG0 X50\nG0 Z-1\n';
+    const run = (header: string) => {
+      const ds = check(`${header}\n${BODY}`);
+      const offset = header.split('\n').length;
+      return {
+        found: lines(ds).map((l) => l - offset),
+        unchecked: ds.some((d) => d.code === 'STOCK_NOT_CHECKED'),
+      };
+    };
+
+    it.each([
+      ['G21 G90 G54'],
+      ['G17 G21 G40 G49 G80 G90 G54'],
+      ['G17 G21 G40 G49 G80 G90 G54\nT1 M6'],
+      ['G17 G21 G40 G49 G80 G90 G54\nT1 M6\nG43 H1'],
+      ['G49\nT1 M6\nG43 H1\nT2 M6\nG43 H2'],
+    ])('after %j, both collisions are found and every rapid is judged', (header) => {
+      expect(run(header)).toEqual({ found: [3, 6], unchecked: false });
+    });
+
+    it.each([
+      ['G43 H1\nG55', 'G43 then G55'],
+      ['T1 M6\nG92 Z0', 'M6 then G92 Z0'],
+    ])('but %j still sets the moves apart (%s)', (header) => {
+      expect(run(header)).toEqual({ found: [], unchecked: true });
+    });
+
+    it("doesn't change the travel check's own ids", () => {
+      const steps = interpret(parse('G0 Z5\nG43 H1\nG0 Z5\n')).steps;
+      const frames = steps.flatMap((s) => (s.kind === 'linear' && s.frame ? [s.frame] : []));
+      expect(frames.map((f) => f.ids.Z === frames[0]?.ids.Z)).toEqual([true, false]);
+      expect(frames.map((f) => f.work.Z)).toEqual([1, 1]);
+    });
+  });
+
   it("the usual CAM opening is quiet: X and Y first, Z still the interpreter's 0", () => {
     // A box topped at Z20: before the first Z word, the tip's Z isn't known.
     const tall: StockBox = { ...BLOCK, min: { X: 0, Y: 0, Z: 0 }, size: { X: 100, Y: 50, Z: 20 } };

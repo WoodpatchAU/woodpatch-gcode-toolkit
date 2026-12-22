@@ -4010,6 +4010,17 @@ operator knows where the stock is.
   return to G54 after G55 is skipped, since the interpreter can't tell the offsets came
   back unchanged. A skipped check can miss a crash, but it never invents one (reviewer,
   2026-11-17).
+- **A tool length change keeps the work frame** (reviewer, 2026-12-23). M6, M6.1, G43
+  and G49 give Z a new travel-check id, since the machine's Z moves by a length the
+  preview doesn't know. But a tool length offset doesn't move the WORK frame: it makes
+  the programmed Z the tip's Z in it, whichever tool is in, and the tip in the work
+  frame is what this check compares. So `TravelFrame` carries a second id per axis,
+  `work`, that sees through tool length changes, and the stock check reads that one.
+  The travel check's `ids` are unchanged. Coordinate system changes, G10 to the active
+  system, G92/G52 and G53 still set a move apart. **This assumes the tool lengths are
+  set correctly on the machine**: a wrong one is a crash the check can't see. Without
+  it, an ordinary CAM header (G49, or a tool change) would have switched the check off
+  for the rest of the program.
 - **Boxes only for now:** square to the axes, placed by the lowest corner, sized along
   X, Y and Z. `StockShape` is a tagged union (`kind: 'box'`) so that cylinders, spheres
   and other prisms can join it without breaking callers. `validateStock` names what's

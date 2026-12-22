@@ -281,6 +281,14 @@ class Interpreter {
   private readonly pointIds: [number, number, number, number, number, number] = [0, 0, 0, 0, 0, 0];
   private readonly offsetIds: [number, number, number, number, number, number] = [1, 1, 1, 1, 1, 1];
   private nextFrameId = 2;
+  /**
+   * Per frame id made by a TOOL LENGTH change (M6, M6.1, G43, G49), the id it was made
+   * from, so `TravelFrame.work` can see through it. A tool length offset doesn't move
+   * the work frame: the programmed Z is the tip's Z in it, whichever tool is in. Ids not
+   * here are their own work frame. Only ever written by a tool length change, so it
+   * stays tiny on any real program.
+   */
+  private readonly toolFrameOf = new Map<number, number>();
   /** Work-offset entries ("cs:axis") whose value is the machine's real one. */
   private readonly knownOffsets = new Set<string>();
   /**
@@ -966,7 +974,7 @@ class Interpreter {
     // A tool change may bring a tool length the controller applies (or the operator
     // sets): Z's shift is unknown from here on (the travel check). Conservative: always.
     if (m.has('6') || m.has('6.1')) {
-      this.newFrame('Z');
+      this.newFrame('Z', 'tool');
       this.tloUnknown = true;
       this.knownBits = null;
     }
@@ -1084,7 +1092,7 @@ class Interpreter {
       this.toolLength = true;
       this.knownBits = null;
       // Z now carries a tool length this preview doesn't know (the travel check).
-      this.newFrame('Z');
+      this.newFrame('Z', 'tool');
       this.reportOnce(
         n,
         'info',
@@ -1093,7 +1101,7 @@ class Interpreter {
       );
     }
     if (g.has('49')) {
-      if (this.toolLength || this.tloUnknown) this.newFrame('Z');
+      if (this.toolLength || this.tloUnknown) this.newFrame('Z', 'tool');
       this.toolLength = false;
       this.tloUnknown = false;
       this.knownBits = null;
@@ -2113,11 +2121,13 @@ class Interpreter {
       );
       if (z.pinned) pinned.push('Z');
       const ids = { ...base.ids, Z: z.id };
+      // A level of the cycle's own (a fresh id) is its own work frame: conservative.
+      const work = { ...base.work, Z: this.workFrameOf(z.id) };
       if (rotated) {
-        ids.X = this.nextFrameId++;
-        ids.Y = this.nextFrameId++;
+        ids.X = work.X = this.nextFrameId++;
+        ids.Y = work.Y = this.nextFrameId++;
       }
-      return { ...base, pinned: AXES.filter((a) => pinned.includes(a)), ids };
+      return { ...base, pinned: AXES.filter((a) => pinned.includes(a)), ids, work };
     };
     let lastZ = { pinned: this.isPinned('Z'), id: this.pointIds[2] };
 
@@ -2300,9 +2310,18 @@ class Interpreter {
   }
 
   /** The offset on an axis may have changed by an unknown amount: work moves from now
-   *  on carry a new shift. Positions already reached keep theirs. */
-  private newFrame(a: Axis): void {
-    this.offsetIds[AXIS_INDEX[a]] = this.nextFrameId++;
+   *  on carry a new shift. Positions already reached keep theirs. A 'tool' change (a
+   *  tool length) keeps the work frame the old id was in (see `toolFrameOf`). */
+  private newFrame(a: Axis, cause: 'work' | 'tool' = 'work'): void {
+    const i = AXIS_INDEX[a];
+    const id = this.nextFrameId++;
+    if (cause === 'tool') this.toolFrameOf.set(id, this.workFrameOf(this.offsetIds[i] as number));
+    this.offsetIds[i] = id;
+  }
+
+  /** The work frame a frame id is in: itself, unless a tool length change made it. */
+  private workFrameOf(id: number): number {
+    return this.toolFrameOf.get(id) ?? id;
   }
 
   /** Whether the offset in force on an axis is the machine's real one. */
@@ -2421,6 +2440,14 @@ class Interpreter {
         B: this.pointIds[4] as number,
         C: this.pointIds[5] as number,
       },
+      work: {
+        X: this.workFrameOf(this.pointIds[0] as number),
+        Y: this.workFrameOf(this.pointIds[1] as number),
+        Z: this.workFrameOf(this.pointIds[2] as number),
+        A: this.workFrameOf(this.pointIds[3] as number),
+        B: this.workFrameOf(this.pointIds[4] as number),
+        C: this.workFrameOf(this.pointIds[5] as number),
+      },
       ...(this.cutterComp !== 'off' ? { compensated: this.plane } : {}),
     };
     this.frameCache = frame;
@@ -2430,7 +2457,8 @@ class Interpreter {
   /** A frame shared with nothing: no pinned axis, and a new id on every axis. */
   private blindFrame(): TravelFrame {
     const id = () => this.nextFrameId++;
-    return { pinned: [], ids: { X: id(), Y: id(), Z: id(), A: id(), B: id(), C: id() } };
+    const ids = { X: id(), Y: id(), Z: id(), A: id(), B: id(), C: id() };
+    return { pinned: [], ids, work: ids };
   }
 
   private offset(): Position {
