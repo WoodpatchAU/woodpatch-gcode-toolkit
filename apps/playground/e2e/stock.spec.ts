@@ -107,3 +107,38 @@ test('Measure shows the path box with its lengths, and hides it again', async ({
   await expect(labels).toHaveCount(0);
   expect(problems).toEqual([]);
 });
+
+test('a hostile box name is shown as text, in the panel and the diagnostics', async ({ page }) => {
+  const problems = watch(page);
+  await openPart(page);
+  const name = '<img src=x onerror="window.__pwned=1">';
+  await page.setInputFiles('#stock-import', {
+    name: 'evil.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(
+      JSON.stringify({
+        format: 'woodpatch-stock',
+        version: 1,
+        toolRadius: 0,
+        boxes: [
+          {
+            id: 's1',
+            name,
+            min: { X: 0, Y: 0, Z: -20 },
+            size: { X: 100, Y: 100, Z: 20 },
+            color: '#c8a165',
+            visible: true,
+          },
+        ],
+      }),
+    ),
+  });
+  await expect(page.locator('#stock-list li')).toHaveCount(1);
+  await expect(page.locator('#stock-list li input[type="text"]')).toHaveValue(name);
+  await expect(diags(page)).toContainText('STOCK_RAPID_COLLISION');
+  await expect(diags(page)).toContainText('"<img src=x onerror='); // literally, JSON-quoted
+  await expect(page.locator('#stock-list img, #diagnostics img')).toHaveCount(0);
+  expect(await page.evaluate(() => (window as { __pwned?: number }).__pwned)).toBeUndefined();
+  await expect(page.locator('#stock-msg')).toContainText('Tool radius 0: the centre line only.');
+  expect(problems).toEqual([]);
+});

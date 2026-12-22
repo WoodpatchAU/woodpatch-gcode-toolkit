@@ -29,6 +29,13 @@ export interface StockState {
 
 export const MAX_BOXES = 50;
 export const MAX_NAME = 80;
+/**
+ * The largest corner or size, either sign (mm): 100 m, past any router. Finite isn't
+ * enough: 1e308 would push the framing to Infinity on every load until deleted.
+ */
+export const MAX_COORD = 100_000;
+/** Ids are "s" and a number up to this; a larger imported one is skipped by nextId. */
+const MAX_ID_NUMBER = 999_999;
 /** A saved stock file is tiny; anything bigger isn't one. */
 export const MAX_FILE_BYTES = 64 * 1024;
 const STORAGE_KEY = 'gcode-playground:stock:v1';
@@ -37,8 +44,10 @@ const EMPTY: StockState = { toolRadius: 0, boxes: [] };
 
 const isObj = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
+const inRange = (n: unknown): n is number =>
+  typeof n === 'number' && Number.isFinite(n) && Math.abs(n) <= MAX_COORD;
 const xyz = (v: unknown): { X: number; Y: number; Z: number } | null =>
-  isObj(v) && [v['X'], v['Y'], v['Z']].every((n) => typeof n === 'number' && Number.isFinite(n))
+  isObj(v) && [v['X'], v['Y'], v['Z']].every(inRange)
     ? { X: v['X'] as number, Y: v['Y'] as number, Z: v['Z'] as number }
     : null;
 
@@ -68,7 +77,9 @@ export function parseStock(data: unknown): StockState | string {
     if (typeof name !== 'string' || name.length > MAX_NAME) {
       return `${at}: its name must be text, at most ${MAX_NAME} characters`;
     }
-    if (!min || !size) return `${at}: its corner and size must be three numbers each`;
+    if (!min || !size) {
+      return `${at}: its corner and size must be three numbers each, within ±${MAX_COORD} mm`;
+    }
     if (typeof color !== 'string' || !/^#[0-9a-f]{6}$/i.test(color)) {
       return `${at}: its colour must be #rrggbb`;
     }
@@ -99,10 +110,21 @@ const toItem = (b: PanelBox): StockItem => ({
   color: Number.parseInt(b.color.slice(1), 16),
 });
 
-/** The next free id: "s" and a number one above the largest in use. */
+/**
+ * The next free id: "s" and a number one above the largest in use. Numbers past
+ * MAX_ID_NUMBER (from an imported file) are skipped: one past them would print as
+ * "s1e+21", which the id check refuses on the next load, dropping the whole stock.
+ */
 export function nextId(boxes: readonly PanelBox[]): string {
-  const n = Math.max(0, ...boxes.map((b) => Number(/^s(\d+)$/.exec(b.id)?.[1] ?? 0)));
-  return `s${n + 1}`;
+  const used = new Set(boxes.map((b) => b.id));
+  const numbers = boxes
+    .map((b) => Number(/^s(\d{1,7})$/.exec(b.id)?.[1] ?? 0))
+    .filter((n) => n <= MAX_ID_NUMBER);
+  let n = Math.max(0, ...numbers) + 1;
+  // At the top already: take the lowest free one (there are at most MAX_BOXES).
+  if (n > MAX_ID_NUMBER) n = 1;
+  while (used.has(`s${n}`)) n++;
+  return `s${n}`;
 }
 
 export interface StockHost {
@@ -167,14 +189,19 @@ export function installStockPanel(host: StockHost): {
       host.collisionsChanged(found);
       const n = found.filter((d) => d.code === 'STOCK_RAPID_COLLISION').length;
       const more = found.find((d) => d.code === 'STOCK_RAPID_COLLISION_MORE');
-      msg.textContent =
-        shapes.length === 0
-          ? ''
-          : n === 0
+      const skipped = found.find((d) => d.code === 'STOCK_NOT_CHECKED');
+      const parts: string[] = [];
+      if (shapes.length > 0) {
+        parts.push(
+          n === 0
             ? 'No rapid reaches into the visible stock.'
-            : `${n}${more ? '+' : ''} ${n === 1 && !more ? 'rapid reaches' : 'rapids reach'} into the stock: see the diagnostics.`;
-      if (p?.truncated && shapes.length > 0)
-        msg.textContent += ' (The path was truncated: only what is drawn is checked.)';
+            : `${n}${more ? '+' : ''} ${n === 1 && !more ? 'rapid reaches' : 'rapids reach'} into the stock: see the diagnostics.`,
+        );
+        // A clean check at radius 0 isn't "safe for this bit".
+        if (state.toolRadius === 0) parts.push('Tool radius 0: the centre line only.');
+        if (skipped) parts.push("Some rapids are in another work frame and weren't checked.");
+      }
+      msg.textContent = parts.join(' ');
     };
     if (now) run();
     else timer = setTimeout(run, 150);
@@ -198,7 +225,7 @@ export function installStockPanel(host: StockHost): {
     if (positive) input.min = '0';
     input.addEventListener('input', () => {
       const v = input.valueAsNumber;
-      const ok = Number.isFinite(v) && (!positive || v > 0);
+      const ok = inRange(v) && (!positive || v > 0);
       input.setAttribute('aria-invalid', String(!ok));
       if (!ok) return; // keep the last good value until this one is
       onSet(v);

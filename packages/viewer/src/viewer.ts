@@ -331,6 +331,7 @@ export class GcodeViewer {
     this.grid?.dispose(); // geometry AND material
     this.pathMaterial.dispose();
     this.highlightMaterial.dispose();
+    this.collisionMaterial.dispose();
     this.disposeGhost();
     this.ghostMaterial.dispose();
     // dispose() alone keeps the WebGL context alive, and browsers cap live contexts

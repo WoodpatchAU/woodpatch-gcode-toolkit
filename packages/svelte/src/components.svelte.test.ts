@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Promotional Notions Pty Ltd trading as Woodpatch House & Garden
 // SPDX-License-Identifier: MIT
-import type { LoadedProgram, PickEvent } from '@woodpatch/gcode-viewer';
+import type { LoadedProgram, PickEvent, StockItem } from '@woodpatch/gcode-viewer';
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -187,7 +187,7 @@ describe('GcodeViewer', () => {
     };
     const props = $state({
       program: program('a') as LoadedProgram | null,
-      stock: [{ shape: box }],
+      stock: [{ shape: box }] as StockItem[],
       collisions: [3] as number[],
       dimensions: false,
     });

@@ -25,6 +25,22 @@ describe('stockCollisions: the core check on a loaded path', () => {
     expect(fromPath.map((d) => d.line)).toEqual([4, 6]);
   });
 
+  it("judges the machine's moves, not the drawn path's joins", () => {
+    // G28 parks at an unknown home: the drawn path may join the points either side of
+    // it straight through the block, but the machine never travels that line.
+    const src = 'G21 G90\nG0 X-10 Y25 Z-5\nG28\nG0 X110 Y25 Z-5\n';
+    const p = loadProgram(src);
+    expect(stockCollisions(p, [BLOCK])).toEqual(checkStock(interpret(parse(src)).steps, [BLOCK]));
+    expect(stockCollisions(p, [BLOCK]).filter((d) => d.severity === 'warning')).toEqual([]);
+  });
+
+  it('counts rapids in another frame instead of judging them', () => {
+    const src = 'G0 X-10 Y25 Z5\nG0 Z-5\nG55\nG0 X110\n';
+    expect(stockCollisions(loadProgram(src), [BLOCK]).map((d) => d.code)).toEqual([
+      'STOCK_NOT_CHECKED',
+    ]);
+  });
+
   it("doesn't trust vertex 0, the assumed start", () => {
     // The assumed start (0, 0, 0) is on the block's top edge; the first move leaves it.
     expect(stockCollisions(loadProgram('G0 X50 Y25 Z-5\n'), [BLOCK])).toHaveLength(1);

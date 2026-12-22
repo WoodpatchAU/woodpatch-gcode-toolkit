@@ -1,7 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Promotional Notions Pty Ltd trading as Woodpatch House & Garden
 // SPDX-License-Identifier: MIT
 import { describe, expect, it } from 'vitest';
-import { MAX_BOXES, nextId, parseStock, serialiseStock, type StockState } from './stock.js';
+import {
+  MAX_BOXES,
+  MAX_COORD,
+  nextId,
+  parseStock,
+  serialiseStock,
+  type StockState,
+} from './stock.js';
 
 const GOOD: StockState = {
   toolRadius: 8,
@@ -51,10 +58,28 @@ describe('a stock file', () => {
 });
 
 describe('nextId', () => {
+  const box = (id: string) => ({ ...GOOD.boxes[0], id }) as never;
   it('is one above the largest in use', () => {
     expect(nextId([])).toBe('s1');
-    expect(
-      nextId([{ ...GOOD.boxes[0], id: 's7' } as never, { ...GOOD.boxes[0], id: 'x' } as never]),
-    ).toBe('s8');
+    expect(nextId([box('s7'), box('x')])).toBe('s8');
+  });
+
+  it('never makes an id the next load would refuse', () => {
+    // A huge imported number: one past it would print as s1e+21.
+    const huge = nextId([box(`s${'9'.repeat(22)}`), box('s3')]);
+    expect(huge).toBe('s4');
+    expect(nextId([box('s999999')])).toBe('s1');
+    expect(nextId([box('s999999'), box('s1'), box('s2')])).toBe('s3');
+    for (const id of [huge, nextId([box('s999999')])]) {
+      expect(parseStock(withBox({ id }))).not.toBeTypeOf('string');
+    }
+  });
+});
+
+describe('coordinates', () => {
+  it(`are refused past ±${MAX_COORD} mm, which would break the framing`, () => {
+    expect(parseStock(withBox({ min: { X: 1e308, Y: 0, Z: 0 } }))).toMatch(/within/);
+    expect(parseStock(withBox({ size: { X: MAX_COORD + 1, Y: 1, Z: 1 } }))).toMatch(/within/);
+    expect(parseStock(withBox({ min: { X: -MAX_COORD, Y: 0, Z: 0 } }))).not.toBeTypeOf('string');
   });
 });

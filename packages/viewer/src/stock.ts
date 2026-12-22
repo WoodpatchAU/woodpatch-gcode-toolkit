@@ -3,39 +3,45 @@
 
 import {
   checkStockMoves,
-  VERTEX_RAPID,
   type Diagnostic,
   type StockCheckOptions,
   type StockMove,
   type StockShape,
 } from '@woodpatch/gcode-core';
-import type { LoadedProgram } from './program.js';
+import {
+  RAPID_APART,
+  RAPID_FROM_KNOWN,
+  RAPID_SUBPROGRAM,
+  RAPID_TO_KNOWN,
+  type LoadedProgram,
+} from './program.js';
 
 /**
- * The core's stock check (ADR-0054) on a loaded program's path, so a page holding the
- * path (not the interpreter's steps) can re-check as the stock changes, without
- * loading the program again. The path is in the same coordinates the stock is drawn
- * in. Vertex 0 is the interpreter's assumed start, so the first move is checked only
- * where it ends, unless `startKnown`. Moves from subprogram files (line 0) are
- * reported on line 0 with `file: 'subprogram'`.
+ * The core's stock check (ADR-0054) on a loaded program, so a page can re-check as the
+ * stock changes without loading the program again. It runs on the program's rapids as
+ * the worker resolved them (`LoadedProgram.rapids`, from core `stockMoves`), not on the
+ * drawn path: the same result as `checkStock` on the interpreter's steps. Rapids in
+ * subprogram files are reported with `file: 'subprogram'`.
  */
 export function stockCollisions(
   p: LoadedProgram,
   shapes: readonly StockShape[],
-  options: StockCheckOptions = {},
+  options: Omit<StockCheckOptions, 'startKnown'> = {},
 ): Diagnostic[] {
+  const r = p.rapids;
   function* moves(): Generator<StockMove> {
-    const pos = p.positions;
-    for (let v = 1; v < p.count; v++) {
-      const a = (v - 1) * 3;
-      const b = v * 3;
-      const line = p.vertexLine[v] as number;
+    for (let i = 0; i < r.count; i++) {
+      const e = i * 6;
+      const f = r.flags[i] as number;
       yield {
-        rapid: p.kind[v] === VERTEX_RAPID,
-        from: { X: pos[a] as number, Y: pos[a + 1] as number, Z: pos[a + 2] as number },
-        to: { X: pos[b] as number, Y: pos[b + 1] as number, Z: pos[b + 2] as number },
-        line,
-        ...(line === 0 ? { file: 'subprogram' } : {}),
+        rapid: true,
+        from: { X: r.ends[e] as number, Y: r.ends[e + 1] as number, Z: r.ends[e + 2] as number },
+        to: { X: r.ends[e + 3] as number, Y: r.ends[e + 4] as number, Z: r.ends[e + 5] as number },
+        line: r.line[i] as number,
+        ...((f & RAPID_SUBPROGRAM) !== 0 ? { file: 'subprogram' } : {}),
+        fromKnown: (f & RAPID_FROM_KNOWN) !== 0,
+        toKnown: (f & RAPID_TO_KNOWN) !== 0,
+        apart: (f & RAPID_APART) !== 0,
       };
     }
   }
