@@ -33,7 +33,8 @@ const check = (
     ...options,
     ...(start ? { startKnown: true } : {}),
   });
-const lines = (ds: Diagnostic[]): number[] => ds.map((d) => d.line);
+const warnings = (ds: Diagnostic[]): Diagnostic[] => ds.filter((d) => d.severity === 'warning');
+const lines = (ds: Diagnostic[]): number[] => warnings(ds).map((d) => d.line);
 
 describe('checkStock: which rapids reach into the stock', () => {
   it('flags a rapid across the block below its top, not one above it', () => {
@@ -52,6 +53,14 @@ describe('checkStock: which rapids reach into the stock', () => {
   it('flags a rapid plunge onto the block, not one that stops on its top face', () => {
     expect(lines(check('G0 X50 Y25 Z10\nG0 Z-1\n'))).toEqual([2]);
     expect(check('G0 X50 Y25 Z10\nG0 Z0\n')).toEqual([]);
+  });
+
+  it('reports the deepest point of a plunge, not where it enters', () => {
+    const ds = check('G0 X50 Y25 Z10\nG0 Z-8\n');
+    expect(ds[0]?.message).toContain('the tip is at Z-8, 8 below its top (Z0)');
+    // Rising out of the stock: the deepest point is the start.
+    const up = check('G0 X50 Y25 Z-6\nG0 X60 Z10\n', [BLOCK], {}, { X: 0, Y: 0, Z: 0 });
+    expect(warnings(up)[0]?.message).toContain('Z-6, 6 below');
   });
 
   it('counts the shank: a tip under the block, over its footprint, collides', () => {
@@ -91,9 +100,38 @@ describe('checkStock: which rapids reach into the stock', () => {
     expect(lines(check('G0 X50 Y25 Z-5\n'))).toEqual([1]);
   });
 
-  it('keeps the stock on the table: a G92 shift moves the program, not the stock', () => {
-    // G92 makes here read X-100: the same words now land 100 mm further along X.
-    expect(check('G92 X-100\nG0 X50 Y25 Z-5\nG0 X60\n')).toEqual([]);
+  it("doesn't judge a move in another frame: after G92 its place isn't known", () => {
+    // G92 makes here read X-100, by an unknown amount: where the words land isn't known.
+    const ds = check('G0 X-10 Y25 Z5\nG92 X-100\nG0 X50 Y25 Z-5\nG0 X60\n');
+    expect(warnings(ds)).toEqual([]);
+    expect(ds.map((d) => [d.code, d.severity, d.line])).toEqual([['STOCK_NOT_CHECKED', 'info', 3]]);
+    expect(ds[0]?.message).toContain('2 rapids');
+  });
+
+  it('after G55, a rapid that would collide in G54 is not reported, but counted', () => {
+    const src = 'G54\nG0 X-10 Y25 Z5\nG0 Z-5\nG55\nG0 X110\n';
+    const ds = check(src);
+    expect(warnings(ds)).toEqual([]);
+    expect(ds.map((d) => [d.code, d.line])).toEqual([['STOCK_NOT_CHECKED', 5]]);
+    expect(ds[0]?.message).toMatch(/^this rapid wasn't checked/);
+    // The same rapid in G54 is flagged.
+    expect(lines(check('G54\nG0 X-10 Y25 Z5\nG0 Z-5\nG0 X110\n'))).toEqual([4]);
+  });
+
+  it("doesn't judge a G53 machine position against the work-frame stock", () => {
+    // G53 Z0 is the top of the machine's travel, not work Z0: unknown here.
+    const ds = check('G0 X50 Y25 Z30\nG53 G0 Z0\n');
+    expect(warnings(ds)).toEqual([]);
+    expect(ds.map((d) => d.code)).toEqual(['STOCK_NOT_CHECKED']);
+  });
+
+  it("the usual CAM opening is quiet: X and Y first, Z still the interpreter's 0", () => {
+    // A box topped at Z20: before the first Z word, the tip's Z isn't known.
+    const tall: StockBox = { ...BLOCK, min: { X: 0, Y: 0, Z: 0 }, size: { X: 100, Y: 50, Z: 20 } };
+    expect(check('G0 X50 Y25\nG0 Z25\n', [tall])).toEqual([]);
+    expect(check('G0 Z25\nG0 X50 Y25\n', [tall])).toEqual([]);
+    // Once known, a rapid down into it is flagged, judged where it ends.
+    expect(lines(check('G0 X50 Y25\nG0 Z10\n', [tall]))).toEqual([2]);
   });
 
   it('reports the first shape a rapid meets, once per rapid', () => {
@@ -155,7 +193,39 @@ describe('checkStockMoves: the same check on moves from anywhere', () => {
 });
 
 describe('rapidHitsBox: agrees with a brute-force sample along the move', () => {
-  it('for random moves and radii', () => {
+  // Independent of stock.ts: whether (x, y) is within rr of the block's footprint, by
+  // cases (the sides pushed out, and a disc at each corner). A negative rr shrinks it.
+  const X0 = 0;
+  const X1 = 100;
+  const Y0 = 0;
+  const Y1 = 50;
+  const within = (x: number, y: number, rr: number): boolean => {
+    if (rr <= 0) return x >= X0 - rr && x <= X1 + rr && y >= Y0 - rr && y <= Y1 + rr;
+    if (x >= X0 - rr && x <= X1 + rr && y >= Y0 && y <= Y1) return true;
+    if (x >= X0 && x <= X1 && y >= Y0 - rr && y <= Y1 + rr) return true;
+    for (const [cx, cy] of [
+      [X0, Y0],
+      [X1, Y0],
+      [X0, Y1],
+      [X1, Y1],
+    ] as const) {
+      if ((x - cx) ** 2 + (y - cy) ** 2 <= rr * rr) return true;
+    }
+    return false;
+  };
+  // The least rr that reaches (x, y), by bisection on `within`: its footprint distance.
+  const reach = (x: number, y: number): number => {
+    let lo = -40;
+    let hi = 400;
+    for (let i = 0; i < 50; i++) {
+      const m = (lo + hi) / 2;
+      if (within(x, y, m)) hi = m;
+      else lo = m;
+    }
+    return hi;
+  };
+
+  it('for random moves and radii, in both directions', () => {
     const coord = fc.double({ min: -50, max: 150, noNaN: true });
     fc.assert(
       fc.property(
@@ -170,27 +240,31 @@ describe('rapidHitsBox: agrees with a brute-force sample along the move', () => 
           const a = { X: ax, Y: ay, Z: az / 4 };
           const b = { X: bx, Y: by, Z: bz / 4 };
           const hit = rapidHitsBox(a, b, BLOCK, r);
-          // Brute force: the deepest overlap over 4,001 points along the move.
+          // Brute force: the deepest overlap over 2,001 points along the move.
           let best = -Infinity;
-          for (let i = 0; i <= 4000; i++) {
-            const t = i / 4000;
-            const x = a.X + (b.X - a.X) * t;
-            const y = a.Y + (b.Y - a.Y) * t;
+          const N = 2000;
+          for (let i = 0; i <= N; i++) {
+            const t = i / N;
             const z = a.Z + (b.Z - a.Z) * t;
             if (!(z < 0 - 1e-6)) continue;
-            const dx = Math.max(0 - x, 0, x - 100);
-            const dy = Math.max(0 - y, 0, y - 50);
-            const d = dx > 0 || dy > 0 ? Math.hypot(dx, dy) : -Math.min(x, 100 - x, y, 50 - y);
-            best = Math.max(best, r - d);
+            best = Math.max(best, r - reach(a.X + (b.X - a.X) * t, a.Y + (b.Y - a.Y) * t));
           }
-          // Sampling can only miss depth, never invent it: allow its step's worth.
-          const step = Math.hypot(b.X - a.X, b.Y - a.Y) / 4000 + 1e-6;
-          if (hit) expect(hit.overlap).toBeGreaterThanOrEqual(best - 1e-6);
+          // Sampling misses at most a step's worth of depth.
+          const step = Math.hypot(b.X - a.X, b.Y - a.Y) / N + 1e-6;
+          if (hit) {
+            // Not shallower than seen, and not deeper than could be there.
+            expect(hit.overlap).toBeGreaterThanOrEqual(best - 1e-6);
+            expect(hit.overlap).toBeLessThanOrEqual(best + step + 1e-6);
+            // Its reported point is on the move, below the top, and overlapping.
+            expect(hit.at.Z).toBeLessThan(0);
+            expect(within(hit.at.X, hit.at.Y, r + 1e-6)).toBe(true);
+          } else {
+            expect(best).toBeLessThanOrEqual(step);
+          }
           if (best > step) expect(hit).not.toBeNull();
-          if (!hit) expect(best).toBeLessThanOrEqual(step);
         },
       ),
-      { numRuns: 400 },
+      { numRuns: 300 },
     );
   });
 });
@@ -214,9 +288,38 @@ describe('validateStock', () => {
     expect(p.join('\n')).toMatch(/only boxes/);
   });
 
+  it('refuses a far corner that overflows', () => {
+    const huge = { ...BLOCK, min: { X: 1e308, Y: 0, Z: 0 }, size: { X: 1e308, Y: 1, Z: 1 } };
+    expect(validateStock([huge]).join('\n')).toMatch(/far corner/);
+  });
+
   it('checkStock refuses invalid shapes and options rather than guessing', () => {
     const steps = interpret(parse('G0 X1\n')).steps;
     expect(() => checkStock(steps, [{ ...BLOCK, size: { X: -1, Y: 1, Z: 1 } }])).toThrow(TypeError);
     expect(() => checkStock(steps, [BLOCK], { toolRadius: -1 })).toThrow(TypeError);
+    for (const maxReports of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() => checkStock(steps, [BLOCK], { maxReports })).toThrow(/maxReports/);
+    }
+    expect(checkStock(steps, [BLOCK], { maxReports: 1 })).toEqual([]);
+  });
+
+  it("refuses a move that isn't finite numbers, rather than passing it as clear", () => {
+    const bad = {
+      rapid: true,
+      from: { X: 0, Y: 0, Z: 5 },
+      to: { X: Number.NaN, Y: 25, Z: -5 },
+      line: 1,
+    };
+    expect(() => checkStockMoves([bad], [BLOCK])).toThrow(/line 1/);
+  });
+
+  it("caps a box's name in messages and escapes what's in it", () => {
+    const name = `Evil\n\u001b[31m"${'x'.repeat(100)}`;
+    const ds = check('G0 X-10 Y25 Z-5\nG0 X110\n', [{ ...BLOCK, name }]);
+    const msg = ds[0]?.message ?? '';
+    expect(msg.includes('\n') || msg.includes('\u001b')).toBe(false);
+    expect(msg).toContain('"Evil\\n\\u001b[31m\\"');
+    expect(msg).toContain('…"');
+    expect(msg).not.toContain('x'.repeat(70));
   });
 });

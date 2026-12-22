@@ -8,4 +8,7 @@ the path's coordinates). A rapid is flagged where the tool, a vertical cylinder 
 its tip up, is below a box's top over its footprint (`STOCK_RAPID_COLLISION`). Feed
 moves are cutting and are never flagged; touching isn't a collision. Also
 `checkStockMoves` (the same check on plain moves, such as a drawn path), `validateStock` and
-`rapidHitsBox` (ADR-0054).
+`rapidHitsBox` (ADR-0054). Only positions in the program's starting work frame are
+judged: a rapid ending after G55, G92 or G53, or under cutter compensation, is counted
+in one `STOCK_NOT_CHECKED` info diagnostic instead, and an axis the program hasn't
+commanded yet isn't treated as a known place.
