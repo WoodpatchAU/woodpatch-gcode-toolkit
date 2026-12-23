@@ -370,7 +370,12 @@ describe('GcodeEditor', () => {
     // Review of #100: a refused value was remembered as loaded, so putting the old one
     // back replaced the document and lost the edits the refusal had kept.
     const { GcodeEditor } = await import('./index.js');
-    const props = $state({ value: 'G0', maxLength: 10, ontoolarge: () => {} });
+    const refused: number[] = [];
+    const props = $state({
+      value: 'G0',
+      maxLength: 10,
+      ontoolarge: (n: number) => refused.push(n),
+    });
     const ed = (app = mount(GcodeEditor, { target, props })) as unknown as Editor;
     await vi.waitFor(() => expect(content()).toContain('G0'));
     type(await view(), ' X1');
@@ -378,6 +383,11 @@ describe('GcodeEditor', () => {
     flushSync();
     props.value = 'G0'; // the host puts its value back
     flushSync();
+    expect(ed.getText()).toBe('G0 X1');
+    // Trying the same over-long file again is a new try: refused and reported again.
+    props.value = 'G1 X123456789';
+    flushSync();
+    expect(refused).toEqual([13, 13]);
     expect(ed.getText()).toBe('G0 X1');
   });
 

@@ -232,7 +232,14 @@ SPDX-License-Identifier: MIT
   // value back must do nothing, or it would wipe the edits the refusal kept.
   $effect(() => {
     const v = value;
-    if (!editor || v === loaded || v === rejected) return;
+    if (!editor) return;
+    // The loaded value again (put back after a refusal): nothing to do, and a later try
+    // at the refused one is a new try, reported again.
+    if (v === loaded) {
+      rejected = null;
+      return;
+    }
+    if (v === rejected) return;
     if (replace(v)) {
       loaded = v;
       rejected = null;
