@@ -4089,8 +4089,12 @@ typecheck` checked the same program again (`tsc --noEmit -p tsconfig.json`) befo
   before running anything, a package with `typecheck` but no `typecheck:extra`, a built
   package whose `typecheck` isn't the build's check followed by its `typecheck:extra`,
   a `tsconfig.build.json` that is anything but `{ "extends": "./tsconfig.json" }`, and an
-  unbuilt package whose two scripts differ. `--list` prints what each package checks,
-  and where. Locally, `pnpm typecheck` still runs everything. Measured: 90.5 s of CPU
+  unbuilt package whose two scripts differ. It also refuses a package with a
+  `tsconfig.json` and no `typecheck`, and a build script that no longer runs tsc on
+  `tsconfig.build.json` or mentions `noCheck` (the script says CI counts on it).
+  `--list` prints what each package checks, and where. Locally, `pnpm typecheck` still
+  runs everything, and **the release workflow keeps the full `pnpm typecheck`**, so a
+  hole in the guard would be caught before anything ships. Measured: 90.5 s of CPU
   becomes 77.1 s; the wall time barely moves (30.5 to 28.2 s), since pnpm runs the
   packages in parallel.
 - **The deploy builds only the site.** `deploy-playground` built the whole workspace.

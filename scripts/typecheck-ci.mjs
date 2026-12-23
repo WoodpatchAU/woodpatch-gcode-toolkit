@@ -16,14 +16,19 @@
 //   - a built package whose `typecheck` isn't `tsc --noEmit -p tsconfig.json && <extra>`,
 //     or whose tsconfig.build.json is anything but `{ "extends": "./tsconfig.json" }`
 //     (then the build would check something else);
-//   - any other package whose `typecheck:extra` isn't its `typecheck`.
+//   - any other package whose `typecheck:extra` isn't its `typecheck`;
+//   - a package with a tsconfig.json and no `typecheck`;
+//   - a build script that no longer runs tsc on tsconfig.build.json, or mentions noCheck.
+//
+// The release workflow still runs the full `pnpm typecheck`, so a hole in this guard
+// would be caught before anything ships.
 //
 // Run after `pnpm build`. Locally, `pnpm typecheck` still runs every check.
 //
 //   node scripts/typecheck-ci.mjs           check the shapes, then run typecheck:extra
 //   node scripts/typecheck-ci.mjs --list    print what each package checks, and where
 import { execFileSync } from 'node:child_process';
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -32,6 +37,12 @@ const BUILD = 'node ../../scripts/build-package.mjs';
 const BUILD_CHECK = 'tsc --noEmit -p tsconfig.json';
 
 const problems = [];
+// The build script must still type-check: tsc on tsconfig.build.json, never --noCheck.
+const builder = readFileSync(join(root, 'scripts/build-package.mjs'), 'utf8');
+if (!builder.includes("'tsconfig.build.json'"))
+  problems.push('scripts/build-package.mjs no longer runs tsc on tsconfig.build.json');
+if (/noCheck/i.test(builder))
+  problems.push('scripts/build-package.mjs mentions noCheck: the build must type-check');
 const rows = [];
 for (const group of ['packages', 'apps'])
   for (const name of readdirSync(join(root, group)).sort()) {
@@ -44,7 +55,12 @@ for (const group of ['packages', 'apps'])
     }
     const s = pkg.scripts ?? {};
     const where = `${group}/${name}`;
-    if (!s.typecheck) continue;
+    if (!s.typecheck) {
+      // TypeScript with no typecheck at all would be checked nowhere.
+      if (existsSync(join(dir, 'tsconfig.json')))
+        problems.push(`${where}: has a tsconfig.json but no "typecheck" script`);
+      continue;
+    }
     const extra = s['typecheck:extra'];
     if (!extra) {
       problems.push(`${where}: has "typecheck" but no "typecheck:extra"`);
