@@ -623,19 +623,6 @@ export function runFit({ recordText, runsText, readProgram, resolution = 1 }) {
   };
 }
 
-/**
- * The command line's reader: runFit's input from the files it names. Exported so the
- * tests read files exactly as the command line does.
- */
-export function readFitInputs({ recordPath, runsPath, programsDir, resolution = 1 }) {
-  return {
-    recordText: readFileSync(recordPath, 'utf8'),
-    runsText: readFileSync(runsPath, 'utf8'),
-    readProgram: (file) => readFileSync(join(programsDir, file)),
-    resolution,
-  };
-}
-
 /** fit.txt: the same, for a person. Names and numbers only. */
 export function summary(r) {
   const out = [
@@ -710,7 +697,12 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       throw new FitError('--timer-resolution must be a number of seconds from 0 to 10');
     }
     const out = checkOut(outArg);
-    const result = runFit(readFitInputs({ recordPath, runsPath, programsDir, resolution }));
+    const result = runFit({
+      recordText: readFileSync(recordPath, 'utf8'),
+      runsText: readFileSync(runsPath, 'utf8'),
+      readProgram: (file) => readFileSync(join(programsDir, file)),
+      resolution,
+    });
     mkdirSync(out, { recursive: true });
     writeFileSync(join(out, 'fit.json'), `${JSON.stringify(result, null, 2)}\n`, { flag: 'wx' });
     writeFileSync(join(out, 'fit.txt'), summary(result), { flag: 'wx' });

@@ -14,16 +14,7 @@ import { dirname, join } from 'node:path';
 import process from 'node:process';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import {
-  FIT_FORMAT,
-  FitError,
-  RULES,
-  fitFactors,
-  noise,
-  readFitInputs,
-  runFit,
-  summary,
-} from './fit.mjs';
+import { FIT_FORMAT, FitError, RULES, fitFactors, noise, runFit, summary } from './fit.mjs';
 import { generatePrograms, readSetup, runsTemplate } from './programs.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -264,9 +255,21 @@ function session({ events = true } = {}) {
 
 describe('runFit, end to end on the fictional example', () => {
   const { runs, bytes } = session();
-  // The session as files on disk, outside the repo, read with the command line's own
-  // reader: the in-process fit here and the command line's below start from the same
-  // files, read the same way, so a fault in reading them can't show as a match.
+  // The in-process fit takes the session straight from memory; the command line, below,
+  // reads the same session from files. Two independent ways in, so a command line that
+  // misread a file would give other bytes, not the same wrong ones (review).
+  const input = (over = {}) => ({
+    recordText: EXAMPLE,
+    runsText: JSON.stringify(runs),
+    readProgram: (f) => {
+      const b = bytes.get(f);
+      if (!b) throw new Error(`no ${f}`);
+      return b;
+    },
+    ...over,
+  });
+  const result = runFit(input());
+  // The same session as files on disk, outside the repo, for the command line.
   const base = mkdtempSync(join(tmpdir(), 'fit-'));
   after(() => rmSync(base, { recursive: true, force: true }));
   const files = {
@@ -278,8 +281,6 @@ describe('runFit, end to end on the fictional example', () => {
   for (const [f, b] of bytes) writeFileSync(join(files.programsDir, f), b);
   writeFileSync(files.recordPath, EXAMPLE);
   writeFileSync(files.runsPath, JSON.stringify(runs));
-  const input = (over = {}) => ({ ...readFitInputs(files), ...over });
-  const result = runFit(input());
 
   it('fits the motion programs at 100/100 and recovers the factors', () => {
     assert.equal(result.format, FIT_FORMAT);
@@ -341,8 +342,10 @@ describe('runFit, end to end on the fictional example', () => {
   });
 
   it('the command line writes the bytes of the fit in process, and only outside the repo', () => {
-    // Two independent fits of the same files, one here and one in another process, must
-    // give the same bytes. (It used to run the command line twice: the same wrong bytes
+    // Two independent fits of the same session, one here from memory and one in another
+    // process from the files, must give the same bytes. That shows the fit repeats
+    // across processes, the command line writes what the library computes, and it read
+    // its files correctly. (It used to run the command line twice: the same wrong bytes
     // twice would have passed.) The expected bytes are this test's own serialising of
     // the library's result, never anything the command line wrote.
     const cli = (out) =>
