@@ -114,6 +114,27 @@ describe('GcodeView2D drawing', () => {
     again(() => view.setProgram(loadProgram(SRC)));
   });
 
+  it('a new CSS size draws the base layer again, even at the same pixel size', () => {
+    // Review of #101: browser zoom from 1x to 2x halves the CSS size and keeps the
+    // pixel size. A layer drawn for the old size would put the path where it was,
+    // while the highlight and the click test use the new size.
+    const g = globalThis as Record<string, unknown>;
+    const dpr = g.devicePixelRatio;
+    try {
+      g.devicePixelRatio = 1;
+      const { view, container, base } = setup();
+      const drawn = base.lineTo;
+      g.devicePixelRatio = 2;
+      container.clientWidth = 200;
+      container.clientHeight = 150;
+      view.resize();
+      flush();
+      expect(base.lineTo).toBeGreaterThan(drawn);
+    } finally {
+      g.devicePixelRatio = dpr;
+    }
+  });
+
   it('draws nothing while hidden, and draws once it is shown again', () => {
     const { view, container, screen } = setup();
     container.clientWidth = 0;

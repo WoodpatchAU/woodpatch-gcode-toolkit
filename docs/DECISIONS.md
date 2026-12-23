@@ -2195,9 +2195,12 @@ and arc-to-line controls follow when their core parcels merge (4e-2).
   A recipe made for another controller applies to the current one, and says so. A recipe has at most 256 steps: each is a transform, a re-read and a copy of the
   text, so a shared file of tens of thousands could hang the tab.
   **Amended 2026-12-24 (an efficiency review): a recipe is one worker request.** The
-  worker applies each op to the last one's result and answers with every step, so the
-  history still gets one entry a step, and a refusal still stops it with the steps
-  before it kept. The editor takes the result once, and the program is read once. It
+  worker applies each op to the last one's result and posts each step as it's done, so
+  the history still gets one entry a step, and a refusal still stops it with the steps
+  before it kept. Each step restarts the 120 s limit, as each request did, and the
+  panel says which step it's on. A result is refused if the controller changed while
+  it ran, as well as the text: its steps were worked out for the old controller (one
+  transform had the same gap). The editor takes the result once, and the program is read once. It
   used to take each step's result, and on a 25 MB program the editor's side of a step
   alone (copying the text out and replacing it) took 533 to 984 ms, before the re-read
   that each step started and the next one cancelled. Two differences, both on failure:

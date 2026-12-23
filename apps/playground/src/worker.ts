@@ -7,7 +7,12 @@
 // for transforms, and a long transform never holds up reading the program.
 import { DIALECTS, GENERIC, transformText, type TransformOp } from '@woodpatch/gcode-core';
 import { handle, type LoadRequest } from '@woodpatch/gcode-viewer/worker';
-import type { TransformRequest, TransformResponse, TransformStep } from './transformTypes.js';
+import type {
+  TransformRequest,
+  TransformResponse,
+  TransformStep,
+  TransformStepMessage,
+} from './transformTypes.js';
 
 interface Scope {
   onmessage: ((e: MessageEvent<unknown>) => void) | null;
@@ -16,7 +21,7 @@ interface Scope {
 const scope = globalThis as unknown as Scope;
 
 function transformOne(req: TransformRequest): TransformResponse {
-  if (req.stepwise) return transformSteps(req);
+  if (req.stepwise) return transformSteps(req, (m) => scope.postMessage(m));
   return { kind: 'transform', id: req.id, ...step(req.text, req.ops, req.dialect) };
 }
 
@@ -25,17 +30,19 @@ function transformOne(req: TransformRequest): TransformResponse {
  * request per op, stopping at the first refusal. The editor only stores text with `\n`
  * line breaks, so each step's input is normalised as the editor would have it.
  */
-function transformSteps(req: TransformRequest): TransformResponse {
-  const steps: TransformStep[] = [];
+export function transformSteps(
+  req: TransformRequest,
+  post: (m: TransformStepMessage) => void,
+): TransformResponse {
   let text = req.text;
-  for (const op of req.ops) {
+  for (const [index, op] of req.ops.entries()) {
     const s = step(text, [op], req.dialect);
-    steps.push(s);
+    post({ kind: 'transform-step', id: req.id, index, step: s });
     if (!s.ok) break;
     text = s.text.includes('\r') ? s.text.replace(/\r\n?/g, '\n') : s.text;
   }
-  const last = steps.at(-1) ?? { ok: true, text, changedLines: 0, diagnostics: [] };
-  return { kind: 'transform', id: req.id, ...last, steps };
+  // Finished. The steps carry the texts; this says only that there are no more.
+  return { kind: 'transform', id: req.id, ok: true, text: '', changedLines: 0, diagnostics: [] };
 }
 
 function step(text: string, ops: readonly TransformOp[], dialectId: string): TransformStep {

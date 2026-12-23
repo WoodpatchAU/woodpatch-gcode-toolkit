@@ -3,7 +3,12 @@
 import { invalidOp, type Diagnostic, type TransformOp } from '@woodpatch/gcode-core';
 import { ProgramLoader, type LoadedProgram } from '@woodpatch/gcode-viewer';
 import { describeOp, parseRecipe, recipeJson, TransformHistory } from './history.js';
-import type { TransformRequest, TransformResponse, TransformStep } from './transformTypes.js';
+import type {
+  TransformRequest,
+  TransformResponse,
+  TransformStep,
+  TransformStepMessage,
+} from './transformTypes.js';
 
 /**
  * The transform panel (parcel 4e, ADR-0038). Transforms run in a worker (an instance
@@ -135,11 +140,12 @@ export function installTransformPanel(host: PanelHost, makeWorker: () => Worker)
       return false;
     }
     const before = host.getText();
+    const dialect = host.dialect();
     setBusy(true);
     say('Transforming…');
     let r: TransformResponse;
     try {
-      r = await runner.run(before, [op], host.dialect());
+      r = await runner.run(before, [op], dialect);
     } catch (e) {
       say(`Transform failed: ${(e as Error).message}`);
       return false;
@@ -149,6 +155,11 @@ export function installTransformPanel(host: PanelHost, makeWorker: () => Worker)
     // Typed into while it ran: the result is for text that's gone.
     if (host.getText() !== before) {
       say('The text changed while transforming; not applied');
+      return false;
+    }
+    // Worked out for another controller (see applyRecipe).
+    if (host.dialect() !== dialect) {
+      say('The controller changed while transforming; not applied');
       return false;
     }
     showNotes(r.diagnostics);
@@ -211,6 +222,7 @@ export function installTransformPanel(host: PanelHost, makeWorker: () => Worker)
     const bad = parsed.ops.findIndex((op) => invalidOp(op) !== null);
     const ops = bad < 0 ? parsed.ops : parsed.ops.slice(0, bad);
     const before = host.getText();
+    const dialect = host.dialect();
     let steps: readonly TransformStep[] = [];
     if (ops.length) {
       setBusy(true);
@@ -220,7 +232,12 @@ export function installTransformPanel(host: PanelHost, makeWorker: () => Worker)
         // One request for the whole recipe: each step is still applied to the last
         // one's result, and recorded on its own, so it's undone a step at a time. The
         // editor and the views take the result once, not once a step.
-        r = await runner.run(before, ops, host.dialect(), true);
+        r = await runner.run(before, ops, dialect, {
+          stepwise: true,
+          onStep: (done) => {
+            if (done < ops.length) say(`${f.name}: step ${done + 1} of ${n}…`);
+          },
+        });
       } catch (e) {
         say(`${f.name}: not applied: ${(e as Error).message}`);
         return;
@@ -229,6 +246,12 @@ export function installTransformPanel(host: PanelHost, makeWorker: () => Worker)
       }
       if (host.getText() !== before) {
         say(`${f.name}: the text changed while it was applied; not applied`);
+        return;
+      }
+      // Steps worked out for another controller: dialectChanged() has already started
+      // the history again, and a recipe saved now would claim the new one.
+      if (host.dialect() !== dialect) {
+        say(`${f.name}: the controller changed while it was applied; not applied`);
         return;
       }
       steps = r.steps ?? [];
@@ -352,31 +375,50 @@ class TransformRunner {
 
   constructor(private readonly make: () => Worker) {}
 
-  /** `stepwise`: a recipe, answered step by step (see `TransformRequest`). */
+  /**
+   * `stepwise`: a recipe, answered step by step (see `TransformRequest`), with `onStep`
+   * told as each step is done. The time limit is for each step: every step restarts it.
+   */
   run(
     text: string,
     ops: readonly TransformOp[],
     dialect: string,
-    stepwise = false,
+    { stepwise = false, onStep }: { stepwise?: boolean; onStep?: (done: number) => void } = {},
   ): Promise<TransformResponse> {
     const worker = (this.worker ??= this.make());
     const id = ++this.id;
+    const steps: TransformStep[] = [];
     return new Promise((resolve, reject) => {
       const drop = () => {
         // Only this request's worker: a newer one may have replaced it.
         worker.terminate();
         if (this.worker === worker) this.worker = null;
       };
-      const timer = setTimeout(() => {
-        // Stuck: the only way to stop it is to end the worker.
-        drop();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const arm = () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+          // Stuck: the only way to stop it is to end the worker.
+          drop();
+          cleanup();
+          reject(new Error('it took too long, and was stopped'));
+        }, TIMEOUT_MS);
+      };
+      arm();
+      const onMessage = (e: MessageEvent<TransformResponse | TransformStepMessage>) => {
+        const m = e.data;
+        if (m?.id !== id) return;
+        if (m.kind === 'transform-step') {
+          steps[m.index] = m.step;
+          arm();
+          onStep?.(m.index + 1);
+          return;
+        }
+        if (m.kind !== 'transform') return;
         cleanup();
-        reject(new Error('it took too long, and was stopped'));
-      }, TIMEOUT_MS);
-      const onMessage = (e: MessageEvent<TransformResponse>) => {
-        if (e.data?.kind !== 'transform' || e.data.id !== id) return;
-        cleanup();
-        resolve(e.data);
+        // A stepwise answer: the steps carry the texts, and the last one is the result.
+        const last = steps.at(-1);
+        resolve(stepwise ? { ...m, ...(last ?? { text }), steps } : m);
       };
       const onError = (e: ErrorEvent) => {
         cleanup();

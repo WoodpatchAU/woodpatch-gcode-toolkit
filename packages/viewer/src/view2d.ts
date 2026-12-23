@@ -186,8 +186,20 @@ export class GcodeView2D {
 
   private draw(): void {
     const { ctx, canvas, base, t } = this;
-    // The base layer, redrawn only when something it shows has changed.
-    const key = [this.program, this.ghost, t.scale, t.cx, t.cy, canvas.width, canvas.height];
+    // The base layer, redrawn only when something it shows has changed. Both sizes: the
+    // CSS size can change while the pixel size doesn't (browser zoom: 1000 px at 1x is
+    // 500 px at 2x), and the layer is drawn in CSS pixels (review of #101).
+    const key = [
+      this.program,
+      this.ghost,
+      t.scale,
+      t.cx,
+      t.cy,
+      this.w,
+      this.h,
+      canvas.width,
+      canvas.height,
+    ];
     if (key.length !== this.baseKey.length || key.some((v, i) => v !== this.baseKey[i])) {
       if (base.width !== canvas.width) base.width = canvas.width;
       if (base.height !== canvas.height) base.height = canvas.height;
