@@ -1348,18 +1348,27 @@ is real):
 
 - Each view is created the first time its mode is shown. Each gets the program
   separately, so showing the 2D plan doesn't reset the 3D camera. Both get highlights.
-- The editor's `value` is bindable. Outside changes replace the document.
+- **Text goes in through `value` and comes out through `getText()`** (amended
+  2026-12-24, from an efficiency review; it replaced a bindable `value`). Setting
+  `value` replaces the document; edits don't flow back into it. `getText()` copies the
+  document when the host asks (to save, download, check or send), cached per document,
+  so a read can never be stale whatever triggered it: a click, a key in the editor,
+  `element.click()` or a timer. `onchange({ version, length })` says that it changed,
+  with no text. Before, every keystroke copied the whole document into `value`: on a
+  25 MB, 908k-line program one copy takes 119 to 501 ms. Flushing a deferred copy at
+  known moments was considered and refused, since any trigger it didn't know (Ctrl+S
+  inside the editor, a screen reader's click, a host timer) would read the old program
+  without a word (reviewer). `setText(text)` reloads text equal to the last `value`.
+  The workbench does the same, and re-reads the program on `onchange`.
 - **The size cap** (`maxLength`, 20 Mi characters: UTF-16 code units, not bytes) holds on
   every path:
   - an edit past it (paste, drop, typing) is refused;
-  - a longer `value` from the host is refused too, and `value` is set back to what the
-    editor shows, so the two never disagree (and a host parsing `value` never parses
-    text nobody can see);
+  - a longer `value` or `setText` from the host is refused too, and the editor keeps
+    its text;
   - an over-long first value starts the editor empty;
   - each refusal calls `ontoolarge`.
     The host's own replacements bypass the edit filter (`filter: false`) and are checked
-    explicitly. Before review, the filter silently ate an oversized host value while
-    `value` moved on.
+    explicitly. Before review, the filter silently ate an oversized host value.
 - `readonly` and `dark` follow their props after mount (CodeMirror compartments).
   `extensions` and the view options are read once, as documented.
 - **Load failures:** a lazy import that fails (a chunk error, a CSP block) goes to
