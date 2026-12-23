@@ -3988,3 +3988,74 @@ more slowly than its setting.
 **Consequences.** The machine's G10 is checked by the operator at each run, until it has
 been confirmed on the machine. The programs overwrite G54.1 P100, so a machine that uses
 it for real work can't run them as they are. CALIBRATION.md §4a has the steps.
+
+## ADR-0054: Stock, and rapids that reach into it
+
+**Status:** Accepted, 2026-11-17 (the operator's request; outline to review the same day).
+
+**Context.** On some jobs the spindle can't rise above the work. The machine's highest Z
+is below the workpiece's top, so every travel has to go round it. A preview that draws
+the path alone can't show that a rapid goes straight through the stock. Only the
+operator knows where the stock is.
+
+**Decision.**
+
+- **Stock is shapes the caller supplies**, in the program's starting work frame:
+  positions as interpreted, which are G54's when no work offsets are supplied. The stock
+  is fixed to the table, but how a position after G55, G92 or G53, or under cutter
+  compensation, relates to that frame isn't known. So the check reads each move's
+  `TravelFrame` (ADR-0041) and judges a position only where every axis carries the
+  starting offsets' id. A rapid ending anywhere else isn't judged, and one info
+  diagnostic (`STOCK_NOT_CHECKED`) counts those rapids from the first one's line. Even a
+  return to G54 after G55 is skipped, since the interpreter can't tell the offsets came
+  back unchanged. A skipped check can miss a crash, but it never invents one (reviewer,
+  2026-11-17).
+- **A tool length change keeps the work frame** (reviewer, 2026-12-23). M6, M6.1, G43
+  and G49 give Z a new travel-check id, since the machine's Z moves by a length the
+  preview doesn't know. But a tool length offset doesn't move the WORK frame: it makes
+  the programmed Z the tip's Z in it, whichever tool is in, and the tip in the work
+  frame is what this check compares. So `TravelFrame` carries a second id per axis,
+  `work`, that sees through tool length changes, and the stock check reads that one.
+  The travel check's `ids` are unchanged. Coordinate system changes, G10 to the active
+  system, G92/G52 and G53 still set a move apart. **This assumes the tool lengths are
+  set correctly on the machine**: a wrong one is a crash the check can't see. Without
+  it, an ordinary CAM header (G49, or a tool change) would have switched the check off
+  for the rest of the program.
+- **Boxes only for now:** square to the axes, placed by the lowest corner, sized along
+  X, Y and Z. `StockShape` is a tagged union (`kind: 'box'`) so that cylinders, spheres
+  and other prisms can join it without breaking callers. `validateStock` names what's
+  wrong, and `checkStock` refuses invalid shapes rather than guessing.
+- **Only rapids are flagged** (`STOCK_RAPID_COLLISION`). A feed move into stock is
+  cutting, which is the point.
+- **The tool is a vertical cylinder of the given radius, from its tip upwards.** A rapid
+  collides where, at some point along it, the tip is below a box's top and the tool's
+  circle overlaps the footprint. That includes passing under a box, because the shank
+  would go through it. The test is exact:
+  - clip the move to the part where the tip is below the top;
+  - minimise the footprint's signed distance along it, which is convex, so a ternary
+    search finds the minimum;
+  - compare that with the radius.
+    Touching is not a collision, so a bit parked against the stock stays quiet. The radius
+    defaults to 0, the centre line, because a program doesn't say what cutter it uses.
+- **An axis the program hasn't commanded yet is the interpreter's assumption** (0), not
+  a real place. A move ending with such an axis isn't judged. A move starting from one
+  is judged only where it ends. So the usual CAM opening, X and Y first and then Z down
+  to a clearance height, is quiet. The first move's start is likewise unknown, unless
+  the caller interpreted from the machine's real start and says so (`startKnown`).
+- **`checkStockMoves` takes plain moves** (from, to, whether a rapid, the line), so a
+  caller that keeps moves rather than steps runs the same check. `stockMoves` gives a
+  program's moves with what's known of each end already resolved, and `checkStock` is
+  `checkStockMoves` on them. The viewer keeps that list, not its drawn vertices: a drawn
+  path joins points the machine may never travel between, such as a park at an unknown
+  home.
+- **One warning per rapid**, naming the first box it meets, up to a cap (100, or a whole
+  number of 1 or more), then one counting the rest. The point given is the tip's lowest
+  while the tool overlaps, so a plunge reports its depth, not its entry. Like the travel
+  check, the message gives numbers, the line and the shape's own name, capped at 64
+  characters and JSON-escaped, never program text. A move that isn't finite numbers is
+  refused, not passed as clear.
+
+**Consequences.** The viewer and playground (next) let the operator place boxes, show
+them, and list these warnings. A tool that isn't a straight cylinder (a holder wider than
+the cutter, say) isn't modelled. Give the larger radius if it matters. Other shapes,
+rotation, and a feed move rubbing the stock at the wrong depth are left for later.
