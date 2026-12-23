@@ -3201,11 +3201,18 @@ up, with the numbers.
     to match a guessed file against.
   - A scope never sees another's entry, and a deployment (a new build) or a changed
     record never gets an old answer.
+  - (Amended 2026-12-24, an efficiency review:) identical requests IN FLIGHT at once share one
+    worker run, under the same key, so they never join across scopes. The run is
+    dropped while still queued only when every caller waiting on it has gone, and its
+    entry goes the moment it settles, so a failure is never handed to a later request.
+    At most one entry per request in flight. Identical requests from one scope then
+    take one worker, not one each against the scope's share.
 - **The log** is one JSON object per line on stdout (journald). Its fields are fixed:
   - the event, time, status, code and bytes;
   - the scope's pseudonym: an HMAC under a key derived (HKDF) with the info `scope-id`;
   - the G-code's HMAC under a key derived with the info `gcode:<scope>`, and its size;
-  - the parse, queue and run times, and whether it was cached.
+  - the parse, queue and run times, whether it was cached, and whether it joined an
+    identical request's run (`joined`).
 
   It never holds the G-code, a diagnostic, an error's message, or a scope as sent.
   Every per-scope info starts with the fixed `gcode:`, and the pseudonyms' info is

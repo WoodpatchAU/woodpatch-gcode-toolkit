@@ -673,3 +673,72 @@ describe('in-flight slots are never lost (review of #76, round two)', () => {
     await fullCap(s.path);
   });
 });
+
+describe('identical requests in flight share one run', () => {
+  const requests = (logs: string[]) =>
+    logs.map((l) => JSON.parse(l) as Record<string, unknown>).filter((l) => l.event === 'request');
+
+  it('runs two identical requests at once only once, and gives both the same answer', async () => {
+    const s = await start({ workers: 2, jobMs: 5_000 });
+    const [a, b] = await Promise.all([
+      send(s.path, { body: body(SLOW, 'staff:a') }),
+      send(s.path, { body: body(SLOW, 'staff:a') }),
+    ]);
+    expect([a.status, b.status]).toEqual([200, 200]);
+    expect(a.body).toBe(b.body);
+    const logged = requests(s.logs);
+    expect(logged.filter((l) => l.joined === true)).toHaveLength(1);
+    expect(logged.every((l) => l.cached === false)).toBe(true);
+  });
+
+  it("doesn't join across scopes: one caller can't learn, by timing, what another sent", async () => {
+    const s = await start({ workers: 2, jobMs: 5_000 });
+    await Promise.all([
+      send(s.path, { body: body(SLOW, 'staff:a') }),
+      send(s.path, { body: body(SLOW, 'staff:b') }),
+    ]);
+    expect(requests(s.logs).some((l) => l.joined === true)).toBe(false);
+  });
+
+  it('keeps the run for the others when one waiting caller hangs up', async () => {
+    // The worker is busy with another scope's job, so the shared run waits in the queue.
+    const s = await start({ workers: 1, queue: 2, jobMs: 5_000 });
+    const busy = send(s.path, { body: body(SLOW, 'staff:x') });
+    await new Promise((r) => setTimeout(r, 100));
+    const leaver = raw(s.path, rawRequest(body(JOB, 'staff:y')));
+    await new Promise((r) => setTimeout(r, 100));
+    const stayer = send(s.path, { body: body(JOB, 'staff:y') });
+    await new Promise((r) => setTimeout(r, 100));
+    leaver.socket.destroy();
+    expect((await stayer).status).toBe(200);
+    await busy;
+    const events = s.logs.map((l) => JSON.parse(l).event);
+    expect(events).not.toContain('job-dropped');
+  });
+
+  it('drops the queued run once every caller waiting on it has gone', async () => {
+    const s = await start({ workers: 1, queue: 2, jobMs: 5_000 });
+    const busy = send(s.path, { body: body(SLOW, 'staff:x') });
+    await new Promise((r) => setTimeout(r, 100));
+    const one = raw(s.path, rawRequest(body(JOB, 'staff:y')));
+    const two = raw(s.path, rawRequest(body(JOB, 'staff:y')));
+    await new Promise((r) => setTimeout(r, 150));
+    one.socket.destroy();
+    two.socket.destroy();
+    await busy;
+    await settle();
+    expect(s.logs.map((l) => JSON.parse(l).event)).toContain('job-dropped');
+  });
+
+  it("doesn't hand a failure to a later request: the next one runs afresh", async () => {
+    // No queue: while the worker is busy, the request is turned away (SERVER_BUSY).
+    const s = await start({ workers: 1, queue: 0, jobMs: 5_000 });
+    const busy = send(s.path, { body: body(SLOW, 'staff:x') });
+    await new Promise((r) => setTimeout(r, 100));
+    expect(code(await send(s.path, { body: body(JOB, 'staff:y') }))).toBe('SERVER_BUSY');
+    await busy;
+    const again = await send(s.path, { body: body(JOB, 'staff:y') });
+    expect(again.status).toBe(200);
+    expect(requests(s.logs).some((l) => l.joined === true)).toBe(false);
+  });
+});
