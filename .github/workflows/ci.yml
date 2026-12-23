@@ -67,15 +67,20 @@ jobs:
           grep -q 'Nicolas Raynaud' "$out/worker.js"
           cat "$out/BUILD"
       - name: Typecheck
-        run: pnpm typecheck
+        # The checks the Build step hasn't done: it already type-checked each built
+        # package's sources. The script refuses a package whose scripts don't fit that
+        # shape, so no check drops out unnoticed (scripts/typecheck-ci.mjs).
+        run: pnpm typecheck:ci
       - name: Test
         run: pnpm test
       - name: Vendored-library licence records match the audit table
         run: node tools/gen-legacy-licences.mjs --check
       - name: Legacy goldens are current (upstream's recorded behaviour)
         # Regenerates every golden from the fixtures and fails on any difference, so
-        # goldens only change through the reviewed generator (ADR-0012).
-        run: node tools/golden-legacy.cjs --check
+        # goldens only change through the reviewed generator (ADR-0012). It also saves
+        # upstream's paths for the parity ledger below, so upstream is characterised
+        # once a run, not twice.
+        run: node tools/golden-legacy.cjs --check --paths-out "$RUNNER_TEMP/legacy-paths.json"
       - name: Legacy harness tests (smoke + plan §2.4 reference values)
         run: node --test 'tools/**/*.test.cjs'
       - name: Calibration programs' generator, safety rules included (ADR-0047)
@@ -103,7 +108,10 @@ jobs:
           node .github/ci/workflow-scripts.mjs .github/workflows/release.yml "$RUNNER_TEMP/release-scripts"
           shellcheck -s bash "$RUNNER_TEMP"/release-scripts/*.sh
       - name: Parity ledger (every difference from upstream explained, ADR-0025)
-        run: node tools/parity.mjs --check
+        # Upstream's paths from THIS run's golden step. A missing or unreadable file, a
+        # fixture it lacks or one changed since, fails: it never characterises again or
+        # reads an older file.
+        run: node tools/parity.mjs --check --paths "$RUNNER_TEMP/legacy-paths.json"
       - name: Performance budget (ADR-0014)
         # A ratio against upstream's parser, measured on this runner: machine-independent.
         run: node --expose-gc tools/bench-core.mjs --ci
@@ -244,7 +252,10 @@ jobs:
       - name: Install
         run: pnpm install --frozen-lockfile
       - name: Build
-        run: pnpm build
+        # The playground and the packages it depends on (core, viewer, editor), not the
+        # whole workspace: the server and the Svelte components aren't on the site. The
+        # site's bytes are the same either way.
+        run: pnpm --filter '@woodpatch/gcode-playground...' build
       - name: Deploy the playground to the 'site' branch (GitHub Pages)
         env:
           GITHUB_TOKEN: ${{ github.token }}

@@ -4059,3 +4059,45 @@ operator knows where the stock is.
 them, and list these warnings. A tool that isn't a straight cylinder (a holder wider than
 the cutter, say) isn't modelled. Give the larger radius if it matters. Other shapes,
 rotation, and a feed move rubbing the stock at the wrong depth are left for later.
+
+## ADR-0055: CI does each check once
+
+**Status:** Accepted, 2026-12-24. From an efficiency review of CI.
+
+**Decision.** Three steps of the `checks` job and one of `deploy-playground` did work
+another step had already done. Each now does only its own. Nothing is checked less.
+
+- **Upstream is characterised once a run.** The golden step
+  (`golden-legacy.cjs --check`) and the parity ledger (`parity.mjs --check`) each ran
+  every fixture through upstream's parser. The golden step now also saves upstream's
+  paths (`--paths-out`, in the job's temporary directory), and the ledger reads them
+  (`--paths`). The ledger refuses, and never characterises again or reads an older
+  file, when the file is missing or unreadable, is another format, was made in another
+  checkout, lacks a fixture, or holds a fixture whose source has changed since (by
+  SHA-256). It still checks each path against its golden's hash. The saved entry is
+  the whole of what `characterise()` returned, so nothing the ledger reads is left
+  out. Measured on the build machine: the ledger took 27 to 29 s and now takes 8 s;
+  its report (`--explain`) is byte-identical, and `docs/PARITY.md` is unchanged.
+  Locally, `parity.mjs` without `--paths` still characterises for itself.
+- **Each package's sources are type-checked once.** A package built by
+  `scripts/build-package.mjs` type-checks its sources as it builds (declarations
+  only, from `tsconfig.build.json`, which is `tsconfig.json`). Then CI's `pnpm
+typecheck` checked the same program again (`tsc --noEmit -p tsconfig.json`) before
+  the tests' config. CI now runs `typecheck:extra` in each package: the tests' config
+  for a built package, and the whole `typecheck` for the two the build doesn't check
+  (the Svelte components and the playground). `scripts/typecheck-ci.mjs` refuses,
+  before running anything, a package with `typecheck` but no `typecheck:extra`, a built
+  package whose `typecheck` isn't the build's check followed by its `typecheck:extra`,
+  a `tsconfig.build.json` that is anything but `{ "extends": "./tsconfig.json" }`, and an
+  unbuilt package whose two scripts differ. `--list` prints what each package checks,
+  and where. Locally, `pnpm typecheck` still runs everything. Measured: 90.5 s of CPU
+  becomes 77.1 s; the wall time barely moves (30.5 to 28.2 s), since pnpm runs the
+  packages in parallel.
+- **The deploy builds only the site.** `deploy-playground` built the whole workspace.
+  It now builds the playground and the packages it depends on (core, viewer, editor).
+  The site's files hash the same either way. CPU 23 to 16 s; wall about the same.
+
+**Not done: TypeScript's incremental mode.** CI starts from a clean checkout each run,
+so a build-info file would have to be cached between runs to help, and a cached
+compiler state is one more thing that can be stale. Not running a check twice gets most
+of the saving with nothing to cache.

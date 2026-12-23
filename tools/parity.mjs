@@ -11,10 +11,14 @@
 //   node tools/parity.mjs --check    exit 1 if a difference is unexplained, a rule is
 //                                    stale, or docs/PARITY.md is out of date (CI)
 //   node tools/parity.mjs --explain  print every difference with its tag (for writing rules)
+//   ... --paths <file>               read upstream's paths from this run's
+//                                    `golden-legacy.cjs --paths-out <file>` instead of
+//                                    characterising every fixture again (CI)
 //
 // Upstream's FULL path is regenerated with the golden harness and verified against
 // the golden's SHA-256, so the comparison covers every segment even where the golden
 // stores only a sample. Needs a built core (pnpm build).
+import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
@@ -22,7 +26,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const require = createRequire(import.meta.url);
-const { characterise, canonicalPath, sha } = require('./golden-legacy.cjs');
+const { characterise, canonicalPath, sha, PATHS_FORMAT } = require('./golden-legacy.cjs');
 const { workerDollar } = require('./legacy-harness.cjs');
 const { cell } = require('./markdown.cjs');
 const { parse, interpret, LINUXCNC } = await import(join(root, 'packages/core/dist/index.js'));
@@ -30,6 +34,7 @@ const { parse, interpret, LINUXCNC } = await import(join(root, 'packages/core/di
 const RULES_PATH = join(root, 'tools/data/parity-ledger.json');
 const REPORT = join(root, 'docs/PARITY.md');
 const CORPORA = ['upstream', 'synthetic'];
+const paths = readPaths();
 const mode = process.argv.includes('--check')
   ? 'check'
   : process.argv.includes('--explain')
@@ -77,10 +82,50 @@ function coreMove(s) {
   return m;
 }
 
+/**
+ * `--paths <file>`: upstream's paths, saved by this run's golden step. Everything wrong
+ * with it is an error, never a reason to characterise again or to read an older file:
+ * missing, unreadable, another format, or from another checkout. A fixture it lacks,
+ * or one whose source changed since, fails too (see `upstreamOf`). Null without --paths.
+ */
+function readPaths() {
+  const i = process.argv.indexOf('--paths');
+  if (i === -1) return null;
+  const file = process.argv[i + 1];
+  const fail = (why) => {
+    console.error(`parity: --paths ${file ?? ''}: ${why}`);
+    process.exit(1);
+  };
+  if (!file || file.startsWith('--')) fail('needs a file');
+  let doc;
+  try {
+    doc = JSON.parse(readFileSync(file, 'utf8'));
+  } catch (e) {
+    fail(
+      `can't be read (${e.code ?? e.message}). It's written by this run's ` +
+        '`node tools/golden-legacy.cjs --check --paths-out <file>`, which must run first.',
+    );
+  }
+  if (doc?.format !== PATHS_FORMAT) fail(`isn't a ${PATHS_FORMAT} file`);
+  if (doc.root !== root) fail(`was made in another checkout (${doc.root})`);
+  return doc.fixtures;
+}
+
+/** Upstream's path for one fixture: from --paths if given, else characterised now. */
+function upstreamOf(dir, name, bytes) {
+  if (!paths) return characterise(bytes.toString('utf8'), workerDollar);
+  const saved = paths[`${dir}/${name}`];
+  if (!saved) throw new Error(`${dir}/${name}: not in the --paths file`);
+  if (saved.sha256 !== createHash('sha256').update(bytes).digest('hex'))
+    throw new Error(`${dir}/${name}: changed since the --paths file was written`);
+  return { tuples: saved.tuples, result: saved.result };
+}
+
 /** Every differing line of one fixture, tagged with what the core and upstream said there. */
 function compare(dir, name) {
-  const text = readFileSync(join(root, 'fixtures', dir, name), 'utf8');
-  const up = characterise(text, workerDollar);
+  const bytes = readFileSync(join(root, 'fixtures', dir, name));
+  const text = bytes.toString('utf8');
+  const up = upstreamOf(dir, name, bytes);
   const golden = JSON.parse(
     readFileSync(
       join(root, 'fixtures/golden/legacy', dir, name.replace(/\.(ngc|nc)$/, '.json')),
