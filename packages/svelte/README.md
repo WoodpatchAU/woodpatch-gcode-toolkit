@@ -78,7 +78,9 @@ length })` says that the text changed, without the text, so you can mark the fil
   text (to revert edits), call `setText(text)`.
 - **Input is capped** at 20 Mi characters (`maxLength`: UTF-16 code units, not bytes).
   An edit past it is refused. So is a longer `value` or `setText` from your app: the
-  editor keeps its text. Either way, `ontoolarge(length)` is called. Cap
+  editor keeps its text. Either way, `ontoolarge(length)` is called. An over-long
+  FIRST value starts the editor empty, so don't offer Save over the original file after
+  that: `getText()` would give an empty program. Cap
   files your app opens by size before reading them, as the playground does.
 - **`onerror`** reports a part that failed to load (a chunk error, a CSP block), and on
   the workbench, a program that failed to read or took too long.

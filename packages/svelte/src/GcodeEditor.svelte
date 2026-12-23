@@ -89,6 +89,8 @@ SPDX-License-Identifier: MIT
   } | null>(null);
   /** The last `value` taken from the host, so the same one isn't applied twice. */
   let loaded = '';
+  /** The last `value` refused (past the cap), so it isn't tried, and reported, again. */
+  let rejected: string | null = null;
   /** Document changes so far (onchange's version). */
   let version = 0;
   /** getText's copy, and the document it was made from: CodeMirror documents are
@@ -178,9 +180,10 @@ SPDX-License-Identifier: MIT
       let first = value;
       if (first.length > maxLength) {
         ontoolarge?.(first.length);
+        rejected = first;
         first = '';
       }
-      loaded = value;
+      loaded = first;
       editor = new View({
         parent: host,
         state: EditorState.create({
@@ -225,11 +228,15 @@ SPDX-License-Identifier: MIT
   });
 
   // A new value from outside (a file opened, a sample picked) replaces the document.
+  // Only a value that was TAKEN counts as loaded: after a refused one, putting the old
+  // value back must do nothing, or it would wipe the edits the refusal kept.
   $effect(() => {
     const v = value;
-    if (!editor || v === loaded) return;
-    loaded = v;
-    replace(v);
+    if (!editor || v === loaded || v === rejected) return;
+    if (replace(v)) {
+      loaded = v;
+      rejected = null;
+    } else rejected = v;
   });
 
   /** Replaces the document, unless it's past the cap. True when it was replaced. */

@@ -366,6 +366,21 @@ describe('GcodeEditor', () => {
     expect((await view()).state.doc.toString()).toBe('G1 X1');
   });
 
+  it('keeps the edits when a refused value is followed by the old value again', async () => {
+    // Review of #100: a refused value was remembered as loaded, so putting the old one
+    // back replaced the document and lost the edits the refusal had kept.
+    const { GcodeEditor } = await import('./index.js');
+    const props = $state({ value: 'G0', maxLength: 10, ontoolarge: () => {} });
+    const ed = (app = mount(GcodeEditor, { target, props })) as unknown as Editor;
+    await vi.waitFor(() => expect(content()).toContain('G0'));
+    type(await view(), ' X1');
+    props.value = 'G1 X123456789'; // refused
+    flushSync();
+    props.value = 'G0'; // the host puts its value back
+    flushSync();
+    expect(ed.getText()).toBe('G0 X1');
+  });
+
   it('applies the cap to the first value too', async () => {
     const { GcodeEditor } = await import('./index.js');
     const refused: number[] = [];
