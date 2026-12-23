@@ -7,7 +7,7 @@
 // for transforms, and a long transform never holds up reading the program.
 import { DIALECTS, GENERIC, transformText, type TransformOp } from '@woodpatch/gcode-core';
 import { handle, type LoadRequest } from '@woodpatch/gcode-viewer/worker';
-import type { TransformRequest, TransformResponse } from './transformTypes.js';
+import type { TransformRequest, TransformResponse, TransformStep } from './transformTypes.js';
 
 interface Scope {
   onmessage: ((e: MessageEvent<unknown>) => void) | null;
@@ -16,17 +16,37 @@ interface Scope {
 const scope = globalThis as unknown as Scope;
 
 function transformOne(req: TransformRequest): TransformResponse {
+  if (req.stepwise) return transformSteps(req);
+  return { kind: 'transform', id: req.id, ...step(req.text, req.ops, req.dialect) };
+}
+
+/**
+ * A recipe: each op applied to the last one's result, as the panel used to do with one
+ * request per op, stopping at the first refusal. The editor only stores text with `\n`
+ * line breaks, so each step's input is normalised as the editor would have it.
+ */
+function transformSteps(req: TransformRequest): TransformResponse {
+  const steps: TransformStep[] = [];
+  let text = req.text;
+  for (const op of req.ops) {
+    const s = step(text, [op], req.dialect);
+    steps.push(s);
+    if (!s.ok) break;
+    text = s.text.includes('\r') ? s.text.replace(/\r\n?/g, '\n') : s.text;
+  }
+  const last = steps.at(-1) ?? { ok: true, text, changedLines: 0, diagnostics: [] };
+  return { kind: 'transform', id: req.id, ...last, steps };
+}
+
+function step(text: string, ops: readonly TransformOp[], dialectId: string): TransformStep {
   try {
-    const dialect = DIALECTS.find((d) => d.id === req.dialect) ?? GENERIC;
-    const r = transformText(req.text, req.ops as TransformOp[], { dialect });
-    return { kind: 'transform', id: req.id, ...r };
+    const dialect = DIALECTS.find((d) => d.id === dialectId) ?? GENERIC;
+    return transformText(text, ops as TransformOp[], { dialect });
   } catch (e) {
     // The core refuses rather than throws; this is for a genuine bug.
     return {
-      kind: 'transform',
-      id: req.id,
       ok: false,
-      text: req.text,
+      text,
       changedLines: 0,
       diagnostics: [
         {

@@ -77,6 +77,11 @@ export class GcodeViewer {
   private readonly highlightMaterial: LineMaterial;
   private readonly ghostMaterial: LineMaterial;
   private readonly observer: ResizeObserver;
+  /** The ghost program the ghost geometry was built from, and its centre. */
+  private ghostFor: LoadedProgram | null = null;
+  private ghostOrigin: readonly [number, number, number] = [0, 0, 0];
+  /** Set by the host while another view covers this one (setPaused). */
+  private paused = false;
   private readonly raycaster = new Raycaster();
   private readonly pickListeners = new Set<(e: PickEvent) => void>();
   private readonly renderListeners = new Set<(info: RenderInfo) => void>();
@@ -206,6 +211,18 @@ export class GcodeViewer {
     return () => this.pickListeners.delete(listener);
   }
 
+  /**
+   * Stops drawing while the view can't be seen (another view covers it), and starts
+   * again. Changes made while paused are kept, not drawn; resuming always draws once,
+   * whether or not anything changed. A view with no size (display: none) is skipped the
+   * same way without this, and drawn when it gets a size.
+   */
+  setPaused(paused: boolean): void {
+    if (this.disposed || this.paused === paused) return;
+    this.paused = paused;
+    if (!paused) this.requestRender();
+  }
+
   /** Listens for frames drawn (ADR-0031). Returns a function that stops listening. */
   onRender(listener: (info: RenderInfo) => void): () => void {
     this.renderListeners.add(listener);
@@ -245,6 +262,10 @@ export class GcodeViewer {
     this.requestRender();
   }
 
+  private hasSize(): boolean {
+    return this.container.clientWidth > 0 && this.container.clientHeight > 0;
+  }
+
   /** Frees everything, including the WebGL context. Later calls are ignored. */
   dispose(): void {
     if (this.disposed) return;
@@ -275,7 +296,9 @@ export class GcodeViewer {
   // ── Internals ───────────────────────────────────────────────────────────
 
   private requestRender(): void {
-    if (this.frame) return;
+    // Hidden or covered: nothing to draw. Showing it again (setPaused(false), or the
+    // ResizeObserver's resize when it gets a size) draws it.
+    if (this.frame || this.paused || !this.hasSize()) return;
     this.frame = requestAnimationFrame(() => {
       this.frame = 0;
       const t0 = performance.now();
@@ -290,25 +313,42 @@ export class GcodeViewer {
     });
   }
 
+  /**
+   * Builds the ghost's geometry, or, when the ghost program is the one already built
+   * (a new main program under the same original), only moves it: its own buffers don't
+   * depend on the main program, only its place relative to the scene's origin does.
+   */
   private buildGhost(): void {
-    this.disposeGhost();
     const g = this.ghostProgram;
+    if (this.ghost && g === this.ghostFor) {
+      this.placeGhost();
+      return;
+    }
+    this.disposeGhost();
     if (!g || g.count < 2) return;
-    const seg = buildSegments(g, this.palette);
+    // One colour (the material's), so no colour buffer.
+    const seg = buildSegments(g, this.palette, { colors: false });
     const geometry = new LineSegmentsGeometry();
     geometry.setPositions(seg.positions);
     this.ghost = new LineSegments2(geometry, this.ghostMaterial);
-    // Its own centre, placed relative to the scene's origin.
-    this.ghost.position.set(
-      seg.origin[0] - this.origin[0],
-      seg.origin[1] - this.origin[1],
-      seg.origin[2] - this.origin[2],
-    );
+    this.ghostFor = g;
+    this.ghostOrigin = seg.origin;
     this.ghost.renderOrder = -1;
+    this.placeGhost();
     this.world.add(this.ghost);
   }
 
+  /** The ghost's own centre, placed relative to the scene's origin. */
+  private placeGhost(): void {
+    this.ghost?.position.set(
+      this.ghostOrigin[0] - this.origin[0],
+      this.ghostOrigin[1] - this.origin[1],
+      this.ghostOrigin[2] - this.origin[2],
+    );
+  }
+
   private disposeGhost(): void {
+    this.ghostFor = null;
     if (!this.ghost) return;
     this.world.remove(this.ghost);
     this.ghost.geometry.dispose();

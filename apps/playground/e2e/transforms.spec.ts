@@ -159,3 +159,51 @@ test('the recipe and the result are saved, and a recipe applies to another file'
   await expect(code(page)).toContainText('G1 X6 Y2 F100');
   expect(problems).toEqual([]);
 });
+
+/** Imports a recipe of `ops`. */
+async function importRecipe(page: Page, ops: unknown[]): Promise<void> {
+  await page.setInputFiles('#import-recipe', {
+    name: 'r.recipe.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify({ format: 'woodpatch-gcode-recipe', version: 1, ops })),
+  });
+}
+
+test('a recipe applies in one go, and is undone a step at a time', async ({ page }) => {
+  const problems = watch(page);
+  await openPart(page);
+  await importRecipe(page, [
+    { op: 'translate', x: 5, y: 0, z: 0 },
+    { op: 'translate', x: 0, y: 1, z: 0 },
+    { op: 'translate', x: 0, y: 0, z: 2 },
+  ]);
+  await expect(said(page)).toContainText('r.recipe.json: 3 steps applied');
+  await expect(code(page)).toContainText('G1 X15 Y6 Z2 F300');
+  await expect(page.locator('#recipe li')).toHaveCount(3);
+  // Undone a step at a time, through each step's own result.
+  await page.click('#undo');
+  await expect(code(page)).toContainText('G1 X15 Y6 F300');
+  await page.click('#undo');
+  await expect(code(page)).toContainText('G1 X15 Y5 F300');
+  await page.click('#undo');
+  await expect(code(page)).toContainText('G1 X10 Y5 F300');
+  await expect(page.locator('#undo')).toBeDisabled();
+  expect(problems).toEqual([]);
+});
+
+test('a recipe stops at a refused step, keeping the steps before it', async ({ page }) => {
+  const problems = watch(page);
+  await openPart(page, 'G21 G90\nG0 X0 Y0\nG2 X10 Y0 R5 F300\nM2\n');
+  await importRecipe(page, [
+    { op: 'translate', x: 5, y: 0, z: 0 },
+    { op: 'scale', x: 2, y: 1, about: { x: 0, y: 0, z: 0 } }, // an arc scaled unevenly
+    { op: 'translate', x: 1, y: 0, z: 0 },
+  ]);
+  await expect(said(page)).toContainText('r.recipe.json: stopped at step 2 of 3');
+  await expect(page.locator('#transform-notes')).toContainText('TRANSFORM_ARC_SCALE');
+  await expect(code(page)).toContainText('G2 X15 Y0 R5 F300');
+  await expect(page.locator('#recipe li')).toHaveCount(1);
+  await page.click('#undo');
+  await expect(code(page)).toContainText('G2 X10 Y0 R5 F300');
+  expect(problems).toEqual([]);
+});

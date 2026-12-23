@@ -97,6 +97,14 @@ describe('buildSegments', () => {
     const s = buildSegments(p, { ...DEFAULT_PALETTE, rapid: 0x00ff00 });
     expect(Array.from(s.colors.subarray(0, 3))).toEqual([0, 1, 0]);
   });
+
+  it('skips the colour buffer for a one-colour path (the ghost), positions unchanged', () => {
+    const p = loadProgram('G21 G90 F100\nG0 X10\nG1 Y5');
+    const plain = buildSegments(p, DEFAULT_PALETTE, { colors: false });
+    expect(plain.colors).toHaveLength(0);
+    expect(plain.positions).toEqual(buildSegments(p).positions);
+    expect(plain.origin).toEqual([5, 2.5, 0]);
+  });
 });
 
 describe('buildLineIndex', () => {
