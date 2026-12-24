@@ -171,22 +171,24 @@ async function importRecipe(page: Page, ops: unknown[]): Promise<void> {
 
 test('a recipe applies in one go, and is undone a step at a time', async ({ page }) => {
   const problems = watch(page);
-  await openPart(page);
+  // A part that sets Z, so the Z step changes the text too: a program that never sets Z
+  // has no Z word to move, and a translate in Z leaves it as it is.
+  await openPart(page, 'G21 G90\nG0 X0 Y0 Z5\nG1 X10 Y5 Z-1 F300\nM2\n');
   await importRecipe(page, [
     { op: 'translate', x: 5, y: 0, z: 0 },
     { op: 'translate', x: 0, y: 1, z: 0 },
     { op: 'translate', x: 0, y: 0, z: 2 },
   ]);
   await expect(said(page)).toContainText('r.recipe.json: 3 steps applied');
-  await expect(code(page)).toContainText('G1 X15 Y6 Z2 F300');
+  await expect(code(page)).toContainText('G1 X15 Y6 Z1 F300');
   await expect(page.locator('#recipe li')).toHaveCount(3);
   // Undone a step at a time, through each step's own result.
   await page.click('#undo');
-  await expect(code(page)).toContainText('G1 X15 Y6 F300');
+  await expect(code(page)).toContainText('G1 X15 Y6 Z-1 F300');
   await page.click('#undo');
-  await expect(code(page)).toContainText('G1 X15 Y5 F300');
+  await expect(code(page)).toContainText('G1 X15 Y5 Z-1 F300');
   await page.click('#undo');
-  await expect(code(page)).toContainText('G1 X10 Y5 F300');
+  await expect(code(page)).toContainText('G1 X10 Y5 Z-1 F300');
   await expect(page.locator('#undo')).toBeDisabled();
   expect(problems).toEqual([]);
 });
