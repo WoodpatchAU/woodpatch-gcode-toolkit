@@ -29,6 +29,7 @@
   "scripts": {
     "build": "node ../../scripts/build-package.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc -p tsconfig.test.json",
+    "typecheck:extra": "tsc -p tsconfig.test.json",
     "test": "vitest run"
   },
   "devDependencies": {

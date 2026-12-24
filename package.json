@@ -9,6 +9,7 @@
   "scripts": {
     "build": "pnpm -r --if-present run build",
     "typecheck": "pnpm -r --if-present run typecheck",
+    "typecheck:ci": "node scripts/typecheck-ci.mjs",
     "test": "pnpm -r --if-present run test",
     "lint": "eslint . && prettier --check .",
     "format": "prettier --write .",
