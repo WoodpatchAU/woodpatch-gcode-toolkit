@@ -101,6 +101,10 @@ describe('the panel message never reads as all clear when not everything was che
       'No rapid could be checked: they end before the program sets X, Y and Z.',
     );
     expect(stockMessage(counts(0, 0), 0, false, 3)).toBe('The program has no rapids to check.');
+    // One rapid: "it", not "they".
+    expect(stockMessage(counts(0, 1), 0, false, 3)).toBe(
+      "The program's one rapid couldn't be checked: it ends in another work frame (G55, G92, G53, cutter compensation).",
+    );
   });
 
   it('with some judged, counts both', () => {
@@ -111,7 +115,7 @@ describe('the panel message never reads as all clear when not everything was che
       "The one rapid checked doesn't reach into the visible stock. 2 rapids weren't checked: they end in another work frame (G55, G92, G53, cutter compensation) or before the program sets X, Y and Z.",
     );
     expect(stockMessage(counts(3, 0, 1), 0, false, 3)).toBe(
-      "None of the 3 rapids checked reaches into the visible stock. 1 rapid wasn't checked: they end before the program sets X, Y and Z.",
+      "None of the 3 rapids checked reaches into the visible stock. 1 rapid wasn't checked: it ends before the program sets X, Y and Z.",
     );
   });
 

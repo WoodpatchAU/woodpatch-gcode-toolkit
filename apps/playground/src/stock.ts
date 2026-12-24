@@ -54,15 +54,21 @@ export function stockMessage(
 ): string {
   const rapids = (k: number) => `${k} ${k === 1 ? 'rapid' : 'rapids'}`;
   const notChecked = c.total - c.judged;
-  // "they": the rapids not checked (or, with none checked, all of them).
-  const why =
-    c.apart > 0 && c.unset > 0
-      ? 'they end in another work frame (G55, G92, G53, cutter compensation) or before the program sets X, Y and Z'
+  // Why the rapids not checked weren't (with none checked, all of them): "it ends" for
+  // one rapid, "they end" for more.
+  const why = (n: number) => {
+    const end = n === 1 ? 'it ends' : 'they end';
+    return c.apart > 0 && c.unset > 0
+      ? `${end} in another work frame (G55, G92, G53, cutter compensation) or before the program sets X, Y and Z`
       : c.apart > 0
-        ? 'they end in another work frame (G55, G92, G53, cutter compensation)'
-        : 'they end before the program sets X, Y and Z';
+        ? `${end} in another work frame (G55, G92, G53, cutter compensation)`
+        : `${end} before the program sets X, Y and Z`;
+  };
   if (c.total === 0) return 'The program has no rapids to check.';
-  if (c.judged === 0) return `No rapid could be checked: ${why}.`;
+  if (c.judged === 0)
+    return c.total === 1
+      ? `The program's one rapid couldn't be checked: ${why(1)}.`
+      : `No rapid could be checked: ${why(c.total)}.`;
   const parts: string[] = [];
   if (collisions > 0) {
     parts.push(
@@ -76,7 +82,9 @@ export function stockMessage(
     );
   }
   if (notChecked > 0)
-    parts.push(`${rapids(notChecked)} ${notChecked === 1 ? "wasn't" : "weren't"} checked: ${why}.`);
+    parts.push(
+      `${rapids(notChecked)} ${notChecked === 1 ? "wasn't" : "weren't"} checked: ${why(notChecked)}.`,
+    );
   // A clean check at radius 0 isn't "safe for this bit".
   if (toolRadius === 0) parts.push('Tool radius 0: the centre line only.');
   return parts.join(' ');
@@ -240,8 +248,23 @@ export function installStockPanel(host: StockHost): {
       msg.textContent =
         p && shapes.length > 0 ? stockMessage(stockRapidCounts(p), n, more, state.toolRadius) : '';
     };
+    timer = undefined;
     if (now) run();
-    else timer = setTimeout(run, 150);
+    else
+      timer = setTimeout(() => {
+        timer = undefined;
+        run();
+      }, 150);
+  }
+
+  /**
+   * Says why a stock file wasn't loaded. A check still waiting on its timer (a box added
+   * just before) runs first: run later, it would write over the reason before anyone
+   * read it.
+   */
+  function refuse(text: string): void {
+    if (timer !== undefined) check(true);
+    msg.textContent = text;
   }
 
   function changed(redraw: boolean): void {
@@ -389,7 +412,7 @@ export function installStockPanel(host: StockHost): {
     input.value = ''; // the same file can be chosen again
     if (!f) return;
     if (f.size > MAX_FILE_BYTES) {
-      msg.textContent = `${f.name} is too big for a stock file; not loaded.`;
+      refuse(`${f.name} is too big for a stock file; not loaded.`);
       return;
     }
     void f.text().then((text) => {
@@ -397,12 +420,12 @@ export function installStockPanel(host: StockHost): {
       try {
         data = JSON.parse(text);
       } catch {
-        msg.textContent = `${f.name} isn't JSON; not loaded.`;
+        refuse(`${f.name} isn't JSON; not loaded.`);
         return;
       }
       const s = parseStock(data);
       if (typeof s === 'string') {
-        msg.textContent = `${f.name}: ${s}; not loaded.`;
+        refuse(`${f.name}: ${s}; not loaded.`);
         return;
       }
       state = s;
