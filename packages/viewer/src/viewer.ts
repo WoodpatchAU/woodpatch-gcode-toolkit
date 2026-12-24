@@ -243,6 +243,9 @@ export class GcodeViewer {
       this.highlight = null;
     }
     const runs = line && this.index ? this.index.segmentsOf(line) : [];
+    console.log(
+      `DBG hl3d line=${line} runs=${runs.length} path=${!!this.path} index=${!!this.index}`,
+    );
     if (runs.length > 0 && this.path) {
       const src = (this.path.geometry as LineSegmentsGeometry).getAttribute('instanceStart');
       const array = (src as unknown as { data: { array: Float32Array } }).data.array;
@@ -352,6 +355,7 @@ export class GcodeViewer {
       this.frame = 0;
       const t0 = performance.now();
       this.renderer.render(this.scene, this.camera);
+      console.log(`DBG render3d hl=${!!this.highlight} w=${this.container.clientWidth}`);
       this.labels?.render(this.scene, this.camera);
       if (this.renderListeners.size === 0) return;
       const info: RenderInfo = {

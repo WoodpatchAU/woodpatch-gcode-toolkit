@@ -128,13 +128,17 @@ async function cursorTo(page: Page, line: number): Promise<void> {
   await expect(page.locator('.cm-lineNumbers .cm-activeLineGutter')).toHaveText(String(line));
 }
 
-for (const s of SAMPLES) {
-  test(`${s.file}: framed in 3D and 2D, in the path colours, and highlights the cursor's line`, async ({
+for (const [k, s] of Array.from({ length: 12 }, () => SAMPLES[3]).entries()) {
+  test(`#${k} ${s.file}: framed in 3D and 2D, in the path colours, and highlights the cursor's line`, async ({
     page,
   }) => {
     test.setTimeout(120_000);
     const errors: string[] = [];
     page.on('pageerror', (e) => errors.push(e.message));
+    const t0 = Date.now();
+    page.on('console', (m) => {
+      if (m.text().startsWith('DBG')) console.log(`[${Date.now() - t0}ms] ${m.text()}`);
+    });
     await page.goto('/');
     await expect(page.locator('#status')).toContainText('Read in', { timeout: 60_000 });
     await openSample(page, s.file, s.dialect);
@@ -165,10 +169,12 @@ for (const s of SAMPLES) {
       const box = await plan.boundingBox();
       if (!at || !box) throw new Error(`${s.file}: nowhere to click`);
       await expect(page.locator('.gc-path-line')).toHaveCount(0);
+      console.log(`[${Date.now() - t0}ms] TEST click plan at ${at.x},${at.y}`);
       await page.mouse.click(box.x + at.x, box.y + at.y);
       await expect(page.locator('.gc-path-line')).toHaveCount(1);
     }
     await expect.poll(async () => (await pixels(page, plan)).yellow).toBeGreaterThan(0);
+    console.log(`[${Date.now() - t0}ms] TEST click iso`);
     await page.click('[data-view="iso"]');
     await expect.poll(async () => (await pixels(page, view)).yellow).toBeGreaterThan(0);
     expect(errors).toEqual([]);

@@ -56,6 +56,7 @@ const recordLoad = installStats(viewer, $('view'));
 const planEl = $('plan');
 const plan = new GcodeView2D(planEl);
 const highlight = (n: number | null) => {
+  console.log(`DBG highlight n=${n}`);
   viewer.highlightLine(n);
   plan.highlightLine(n);
 };
@@ -136,6 +137,7 @@ const editor = new EditorView({
 });
 
 const onPick = ({ line }: { line: number }) => {
+  console.log(`DBG pick line=${line}`);
   if (line < 1) return;
   highlight(line);
   showPathLine(editor, line);
