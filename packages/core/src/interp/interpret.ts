@@ -282,13 +282,20 @@ class Interpreter {
   private readonly offsetIds: [number, number, number, number, number, number] = [1, 1, 1, 1, 1, 1];
   private nextFrameId = 2;
   /**
-   * Per frame id made by a TOOL LENGTH change (M6, M6.1, G43, G49), the id it was made
-   * from, so `TravelFrame.work` can see through it. A tool length offset doesn't move
-   * the work frame: the programmed Z is the tip's Z in it, whichever tool is in. Ids not
-   * here are their own work frame. Only ever written by a tool length change, so it
-   * stays tiny on any real program.
+   * Per frame id made by a TOOL LENGTH change (M6, M6.1, G43, a header G49), the work
+   * frame it is in, so `TravelFrame.work` can see through it. Under a tool length
+   * offset the programmed Z is the tip's Z in the work frame, whichever tool is in, so
+   * the change doesn't move the work frame. Ids not here are their own work frame. Only
+   * ever written by a tool length change, so it stays tiny on any real program.
    */
   private readonly toolFrameOf = new Map<number, number>();
+  /**
+   * Per axis (by AXIS_INDEX), the work frame an applied tool length (G43) puts Z in: the
+   * last work-offset frame. It differs from the current one only after a G49 has
+   * CANCELLED a length this program applied: Z is then the spindle's reference point,
+   * not the tip, so it is in a frame of its own until the next G43 (reviewer's S1).
+   */
+  private readonly workBase: [number, number, number, number, number, number] = [1, 1, 1, 1, 1, 1];
   /** Work-offset entries ("cs:axis") whose value is the machine's real one. */
   private readonly knownOffsets = new Set<string>();
   /**
@@ -1092,7 +1099,7 @@ class Interpreter {
       this.toolLength = true;
       this.knownBits = null;
       // Z now carries a tool length this preview doesn't know (the travel check).
-      this.newFrame('Z', 'tool');
+      this.newFrame('Z', 'apply');
       this.reportOnce(
         n,
         'info',
@@ -1101,7 +1108,11 @@ class Interpreter {
       );
     }
     if (g.has('49')) {
-      if (this.toolLength || this.tloUnknown) this.newFrame('Z', 'tool');
+      // Cancelling a length this program applied leaves Z at the spindle's reference
+      // point; cancelling only an unknown starting one is the usual header, and keeps
+      // the work frame.
+      if (this.toolLength) this.newFrame('Z', 'cancel');
+      else if (this.tloUnknown) this.newFrame('Z', 'tool');
       this.toolLength = false;
       this.tloUnknown = false;
       this.knownBits = null;
@@ -2309,13 +2320,25 @@ class Interpreter {
     }
   }
 
-  /** The offset on an axis may have changed by an unknown amount: work moves from now
-   *  on carry a new shift. Positions already reached keep theirs. A 'tool' change (a
-   *  tool length) keeps the work frame the old id was in (see `toolFrameOf`). */
-  private newFrame(a: Axis, cause: 'work' | 'tool' = 'work'): void {
+  /**
+   * The offset on an axis may have changed by an unknown amount: work moves from now on
+   * carry a new shift. Positions already reached keep theirs. The cause says which work
+   * frame the new id is in (`toolFrameOf`, `workBase`):
+   * - 'work': a work offset change (coordinate system, G10, G92/G52): its own, and the
+   *   new base.
+   * - 'tool': a tool change, or a G49 with only an unknown starting length to cancel:
+   *   the frame the offsets were in. After a cancelling G49 that stays the spindle's.
+   * - 'apply': G43: the base, where an applied length puts the tip.
+   * - 'cancel': a G49 cancelling a length this program applied: its own (Z is now the
+   *   spindle's reference point), and the base is kept for the next G43.
+   */
+  private newFrame(a: Axis, cause: 'work' | 'tool' | 'apply' | 'cancel' = 'work'): void {
     const i = AXIS_INDEX[a];
     const id = this.nextFrameId++;
-    if (cause === 'tool') this.toolFrameOf.set(id, this.workFrameOf(this.offsetIds[i] as number));
+    if (cause === 'work') this.workBase[i] = id;
+    else if (cause === 'tool')
+      this.toolFrameOf.set(id, this.workFrameOf(this.offsetIds[i] as number));
+    else if (cause === 'apply') this.toolFrameOf.set(id, this.workBase[i] as number);
     this.offsetIds[i] = id;
   }
 

@@ -155,6 +155,35 @@ describe('checkStock: which rapids reach into the stock', () => {
       expect(run(header)).toEqual({ found: [], unchecked: true });
     });
 
+    // A G49 that cancels a length the program applied leaves Z at the spindle's
+    // reference point, the tip lower by the tool's length (reviewer's S1).
+    it.each([
+      ['G43 H1\nG49', 'the repro: G43 ... G49, then rapids'],
+      ['G43 H1\nG49\nT2 M6', 'a tool change applies no length under G49'],
+      ['G43 H1\nG49\nG92 Z0\nG43 H1', 'a work offset changed while cancelled'],
+      ['G43 H1\nG55\nG49\nG43 H1', 'G55 stays apart through G49 and G43'],
+    ])('after %j, Z is apart until the next G43 (%s)', (header) => {
+      expect(run(header)).toEqual({ found: [], unchecked: true });
+    });
+
+    it.each([
+      ['G43 H1\nG49\nG43 H1', 'G43 again'],
+      ['G43 H1\nG49\nT2 M6\nG43 H2', 'the usual change between tools'],
+      ['G43 H1\nG49\nG49\nG43 H1', 'G49 twice: the base is kept'],
+      ['G49\nG43 H1\nG49\nG43 H1', 'a header G49 first'],
+    ])('after %j, the next G43 puts Z back in the work frame (%s)', (header) => {
+      expect(run(header)).toEqual({ found: [3, 6], unchecked: false });
+    });
+
+    // The interpreter accepts only G43 among the forms that apply a length. The others
+    // are refused, and a refused line forgets every position: counted, never passed.
+    it.each([['G43.1 Z0'], ['G43.2 H1'], ['G43.4 H1'], ['G44 H1']])(
+      '%j is refused, so the rapids after it are not checked',
+      (header) => {
+        expect(run(header)).toEqual({ found: [], unchecked: true });
+      },
+    );
+
     it("doesn't change the travel check's own ids", () => {
       const steps = interpret(parse('G0 Z5\nG43 H1\nG0 Z5\n')).steps;
       const frames = steps.flatMap((s) => (s.kind === 'linear' && s.frame ? [s.frame] : []));

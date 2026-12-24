@@ -56,11 +56,13 @@ export interface TravelFrame {
   readonly ids: Readonly<Record<Axis, number>>;
   /**
    * Per axis, the WORK frame the endpoint is in: `ids` with tool length changes (M6,
-   * M6.1, G43, G49) seen through. A tool length offset doesn't move the work frame (the
-   * programmed Z is the tip's Z in it, whichever tool is in), so endpoints with the same
+   * M6.1, G43, a header G49) seen through. Under a tool length offset the programmed Z
+   * is the tip's Z in the work frame, whichever tool is in, so endpoints with the same
    * `work` id compare in the work frame, assuming the machine's tool lengths are set
-   * right. Coordinate system changes, G10 to the active system, G92/G52 and G53 still
-   * give a new one. The stock check (ADR-0054) reads this; the travel check reads `ids`.
+   * right. A G49 that cancels a length the program applied gives Z a frame of its own
+   * until the next G43 (Z is then the spindle's reference point, not the tip), and
+   * coordinate system changes, G10 to the active system, G92/G52 and G53 still give a
+   * new one. The stock check (ADR-0054) reads this; the travel check reads `ids`.
    */
   readonly work: Readonly<Record<Axis, number>>;
   /**

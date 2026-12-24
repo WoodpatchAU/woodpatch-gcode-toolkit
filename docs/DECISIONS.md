@@ -4028,6 +4028,14 @@ operator knows where the stock is.
   set correctly on the machine**: a wrong one is a crash the check can't see. Without
   it, an ordinary CAM header (G49, or a tool change) would have switched the check off
   for the rest of the program.
+- **Except a G49 that cancels a length the program applied** (reviewer, 2026-12-24).
+  Then Z is the spindle's reference point, and the tip is lower by the tool's length:
+  `G43 H1 … G49, G0 Z5, G0 X50` is a known way to crash. From such a G49 until the next
+  G43, Z is in a frame of its own and rapids are counted as not checked. The next G43
+  puts Z back in the work frame it had under a length (unless a work offset changed in
+  between). A tool change in between doesn't: with G49 in force it applies no length.
+  A G49 in the header, before any G43, cancels only an unknown starting length and
+  keeps the work frame, as before.
 - **Boxes only for now:** square to the axes, placed by the lowest corner, sized along
   X, Y and Z. `StockShape` is a tagged union (`kind: 'box'`) so that cylinders, spheres
   and other prisms can join it without breaking callers. `validateStock` names what's
