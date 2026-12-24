@@ -28,5 +28,14 @@ overrides:
   # lighthouse > puppeteer-core > chromium-bidi, the playground's performance budget.
   # Dev and CI only. chromium-bidi asks for ^3.24; its later releases moved to ^4.6.5.
   zod: ^4.6.6
-  # GHSA-g3hv-75wg-m249 (Medium DoS, fixed in 11.0.1): reached through eslint. Dev only.
-  minimatch: ^11.0.1
+  # Reached through eslint. Dev only. Floored past four advisories:
+  # GHSA-g3hv-75wg-m249 (Medium DoS, fixed in 11.0.1); GHSA-cf2h-pxjq-68xw (High,
+  # quadratic compile time on long wildcards, 11.0.0 to 11.0.6, fixed in 11.0.7);
+  # GHSA-hqmv-qgp3-jx75 and GHSA-c859-jr93-m5j4 (Moderate, fixed in 11.0.8).
+  minimatch: ^11.0.8
+  # GHSA-rfgr-cjwv-66j6 (Moderate ReDoS in range parsing, fixed in 7.8.6): reached
+  # through @changesets/cli. Dev and release tooling only.
+  semver: ^7.8.6
+  # GHSA-wp8c-jm64-5g84 (High DoS on bad low-surrogate pairs, fixed in 8.1.1): reached
+  # through jsdom, the test environment. Dev and CI only.
+  parse5: ^8.1.1
