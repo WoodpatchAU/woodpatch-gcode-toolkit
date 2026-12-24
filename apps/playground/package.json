@@ -9,6 +9,7 @@
     "dev": "vite",
     "build": "node scripts/copy-samples.mjs && vite build && node scripts/check-notice.mjs && node scripts/check-budget.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json",
+    "typecheck:extra": "tsc --noEmit -p tsconfig.json",
     "e2e": "playwright test",
     "lighthouse": "node scripts/lighthouse.mjs",
     "test": "vitest run --dir src"
@@ -29,7 +30,7 @@
     "@types/three": "0.186.0",
     "lighthouse": "13.5.0",
     "typescript": "~6.0.3",
-    "vite": "8.3.3",
+    "vite": "8.3.7",
     "vitest": "^5.0.5"
   }
 }

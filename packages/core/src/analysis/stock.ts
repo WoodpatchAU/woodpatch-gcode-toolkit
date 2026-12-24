@@ -11,10 +11,13 @@
  * judged: one info diagnostic counts those rapids. Nor is a position on an axis the
  * program hasn't commanded yet (the interpreter assumes 0 there).
  *
- * A tool length change (M6, M6.1, G43, G49) doesn't set a move apart. A tool length
- * offset makes the programmed Z the TIP's Z in the work frame, whichever tool is in,
- * and the tip in the work frame is what this compares with the stock. That ASSUMES the
- * tool lengths are set correctly on the machine: a wrong one is a crash this can't see.
+ * A tool length change (M6, M6.1, G43, a header G49) doesn't set a move apart. Under a
+ * tool length offset the programmed Z is the TIP's Z in the work frame, whichever tool
+ * is in, and the tip in the work frame is what this compares with the stock. That
+ * ASSUMES the tool lengths are set correctly on the machine: a wrong one is a crash
+ * this can't see. But a G49 that CANCELS a length the program applied leaves Z at the
+ * spindle's reference point, with the tip lower by the tool's length: from there until
+ * the next G43, rapids aren't judged.
  *
  * Only boxes for now;
  * the shape type is a tagged union so cylinders, spheres and prisms can follow.

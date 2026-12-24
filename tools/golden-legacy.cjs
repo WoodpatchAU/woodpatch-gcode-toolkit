@@ -10,6 +10,8 @@
 // Usage:
 //   node tools/golden-legacy.cjs                     regenerate all goldens
 //   node tools/golden-legacy.cjs --check             exit 1 if any golden is stale (CI)
+//   ... --paths-out <file>                           also save each fixture's upstream
+//                                                    path for tools/parity.mjs --paths
 //   node tools/golden-legacy.cjs --full <file.ngc>   print the FULL path of one file,
 //                                                    for diagnosing a hash mismatch
 //   node tools/golden-legacy.cjs --corpus <dir> --out <dir> [--check]
@@ -164,6 +166,9 @@ function characterise(code, dollar) {
 
 const canonicalPath = (tuples) => tuples.map((t) => JSON.stringify(t)).join('\n');
 
+/** The --paths-out file's format, checked by its reader (tools/parity.mjs). */
+const PATHS_FORMAT = 'woodpatch-legacy-paths/1';
+
 function golden(file, relName, withJquery) {
   const bytes = fs.readFileSync(file);
   const code = bytes.toString('utf8');
@@ -204,7 +209,7 @@ function golden(file, relName, withJquery) {
           note: `Only the first and last ${SAMPLE} of ${worker.tuples.length} segments are stored. sha256 covers all of them; run --full to see the whole path.`,
         }),
   };
-  return { g, tuples: worker.tuples };
+  return { g, worker, sha256: g.source.sha256 };
 }
 const sha = (s) => createHash('sha256').update(s).digest('hex');
 
@@ -234,7 +239,7 @@ function arg(name) {
 function main() {
   const fullFile = arg('--full');
   if (fullFile) {
-    const { tuples } = golden(path.resolve(fullFile), fullFile, false);
+    const { tuples } = golden(path.resolve(fullFile), fullFile, false).worker;
     process.stdout.write(canonicalPath(tuples) + '\n');
     return 0;
   }
@@ -242,6 +247,15 @@ function main() {
   const check = process.argv.includes('--check');
   const corpusArg = arg('--corpus');
   const outArg = arg('--out');
+  // --paths-out: also save each fixture's upstream path, for the parity ledger to read
+  // instead of characterising every fixture again (an efficiency review: CI ran the
+  // whole upstream characterisation twice). Only for the repo's own fixtures.
+  const pathsOut = arg('--paths-out');
+  if (pathsOut && corpusArg) return usageError('--paths-out is for the repo fixtures only');
+  if (process.argv.includes('--paths-out') && !pathsOut)
+    return usageError('--paths-out requires a file');
+  /** `dir/name` → this run's upstream path, as parity needs it. */
+  const paths = {};
   // --out is REQUIRED with --corpus, and may not be a directory that holds anything
   // but goldens. The generator deletes orphan goldens, so an --out that defaulted to
   // the working directory once deleted package.json (reviewer, PR #5).
@@ -281,9 +295,12 @@ function main() {
       if (expected.has(outName)) return usageError(`two inputs map to ${outName} in ${c.dir}`);
       expected.add(outName);
       const rel = path.relative(ROOT, path.join(c.dir, f)).split(path.sep).join('/');
-      const want = serialise(
-        golden(path.join(c.dir, f), rel.startsWith('..') ? f : rel, c.jquery).g,
-      );
+      const made = golden(path.join(c.dir, f), rel.startsWith('..') ? f : rel, c.jquery);
+      const want = serialise(made.g);
+      if (pathsOut)
+        // The whole characterisation, as characterise() returned it: parity reads it in
+        // place of calling characterise(), so nothing it might use is left out.
+        paths[`${path.basename(c.dir)}/${f}`] = { sha256: made.sha256, ...made.worker };
       const outPath = path.join(c.out, outName);
       const have = fs.existsSync(outPath) ? fs.readFileSync(outPath, 'utf8') : null;
       if (have === want) continue;
@@ -309,6 +326,12 @@ function main() {
       }
     }
   }
+  if (pathsOut) {
+    // The repo checkout it came from, so parity can refuse a file from another run.
+    const doc = { format: PATHS_FORMAT, root: ROOT, fixtures: paths };
+    fs.writeFileSync(path.resolve(pathsOut), JSON.stringify(doc));
+    console.log(`wrote ${Object.keys(paths).length} upstream paths to ${pathsOut}`);
+  }
   if (stale)
     console.error(`${stale} golden(s) stale. Regenerate with: node tools/golden-legacy.cjs`);
   return stale ? 1 : 0;
@@ -329,4 +352,4 @@ function usageError(msg) {
 
 // Run as a script; the parity ledger (tools/parity.mjs) imports characterise() instead.
 if (require.main === module) process.exitCode = main();
-module.exports = { characterise, canonicalPath, sha };
+module.exports = { characterise, canonicalPath, sha, PATHS_FORMAT };

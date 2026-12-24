@@ -1348,18 +1348,27 @@ is real):
 
 - Each view is created the first time its mode is shown. Each gets the program
   separately, so showing the 2D plan doesn't reset the 3D camera. Both get highlights.
-- The editor's `value` is bindable. Outside changes replace the document.
+- **Text goes in through `value` and comes out through `getText()`** (amended
+  2026-12-24, from an efficiency review; it replaced a bindable `value`). Setting
+  `value` replaces the document; edits don't flow back into it. `getText()` copies the
+  document when the host asks (to save, download, check or send), cached per document,
+  so a read can never be stale whatever triggered it: a click, a key in the editor,
+  `element.click()` or a timer. `onchange({ version, length })` says that it changed,
+  with no text. Before, every keystroke copied the whole document into `value`: on a
+  25 MB, 908k-line program one copy takes 119 to 501 ms. Flushing a deferred copy at
+  known moments was considered and refused, since any trigger it didn't know (Ctrl+S
+  inside the editor, a screen reader's click, a host timer) would read the old program
+  without a word (reviewer). `setText(text)` reloads text equal to the last `value`.
+  The workbench does the same, and re-reads the program on `onchange`.
 - **The size cap** (`maxLength`, 20 Mi characters: UTF-16 code units, not bytes) holds on
   every path:
   - an edit past it (paste, drop, typing) is refused;
-  - a longer `value` from the host is refused too, and `value` is set back to what the
-    editor shows, so the two never disagree (and a host parsing `value` never parses
-    text nobody can see);
+  - a longer `value` or `setText` from the host is refused too, and the editor keeps
+    its text;
   - an over-long first value starts the editor empty;
   - each refusal calls `ontoolarge`.
     The host's own replacements bypass the edit filter (`filter: false`) and are checked
-    explicitly. Before review, the filter silently ate an oversized host value while
-    `value` moved on.
+    explicitly. Before review, the filter silently ate an oversized host value.
 - `readonly` and `dark` follow their props after mount (CodeMirror compartments).
   `extensions` and the view options are read once, as documented.
 - **Load failures:** a lazy import that fails (a chunk error, a CSP block) goes to
@@ -3201,11 +3210,18 @@ up, with the numbers.
     to match a guessed file against.
   - A scope never sees another's entry, and a deployment (a new build) or a changed
     record never gets an old answer.
+  - (Amended 2026-12-24, an efficiency review:) identical requests IN FLIGHT at once share one
+    worker run, under the same key, so they never join across scopes. The run is
+    dropped while still queued only when every caller waiting on it has gone, and its
+    entry goes the moment it settles, so a failure is never handed to a later request.
+    At most one entry per request in flight. Identical requests from one scope then
+    take one worker, not one each against the scope's share.
 - **The log** is one JSON object per line on stdout (journald). Its fields are fixed:
   - the event, time, status, code and bytes;
   - the scope's pseudonym: an HMAC under a key derived (HKDF) with the info `scope-id`;
   - the G-code's HMAC under a key derived with the info `gcode:<scope>`, and its size;
-  - the parse, queue and run times, and whether it was cached.
+  - the parse, queue and run times, whether it was cached, and whether it joined an
+    identical request's run (`joined`).
 
   It never holds the G-code, a diagnostic, an error's message, or a scope as sent.
   Every per-scope info starts with the fixed `gcode:`, and the pseudonyms' info is
@@ -4021,6 +4037,14 @@ operator knows where the stock is.
   set correctly on the machine**: a wrong one is a crash the check can't see. Without
   it, an ordinary CAM header (G49, or a tool change) would have switched the check off
   for the rest of the program.
+- **Except a G49 that cancels a length the program applied** (reviewer, 2026-12-24).
+  Then Z is the spindle's reference point, and the tip is lower by the tool's length:
+  `G43 H1 … G49, G0 Z5, G0 X50` is a known way to crash. From such a G49 until the next
+  G43, Z is in a frame of its own and rapids are counted as not checked. The next G43
+  puts Z back in the work frame it had under a length (unless a work offset changed in
+  between). A tool change in between doesn't: with G49 in force it applies no length.
+  A G49 in the header, before any G43, cancels only an unknown starting length and
+  keeps the work frame, as before.
 - **Boxes only for now:** square to the axes, placed by the lowest corner, sized along
   X, Y and Z. `StockShape` is a tagged union (`kind: 'box'`) so that cylinders, spheres
   and other prisms can join it without breaking callers. `validateStock` names what's
@@ -4055,7 +4079,82 @@ operator knows where the stock is.
   characters and JSON-escaped, never program text. A move that isn't finite numbers is
   refused, not passed as clear.
 
-**Consequences.** The viewer and playground (next) let the operator place boxes, show
-them, and list these warnings. A tool that isn't a straight cylinder (a holder wider than
+**In the viewer and playground:**
+
+- `GcodeViewer.setStock` draws each visible box with translucent faces and solid edges,
+  and the views frame it with the path. `showCollisions(lines)` draws those lines on top
+  in their own colour, through the stock. The worker keeps the program's rapids as the
+  core's `stockMoves` resolved them (`LoadedProgram.rapids`, typed arrays, transferred),
+  and `stockCollisions` runs `checkStockMoves` on them. So a page re-checks as the stock
+  changes without loading the program again, and gets exactly `checkStock`'s result.
+  The drawn path isn't used: it joins points the machine may never travel between, and
+  it can be coarsened or truncated. `GcodeViewer.dispose` frees the collision material
+  too.
+- `showDimensions(on)` draws the box round the drawn path, dashed, with dimension lines
+  for X, Y and Z and the lowest and highest corners' coordinates. The labels are DOM
+  elements (three's CSS2DRenderer, set with textContent) over the canvas, created the
+  first time measurements are shown.
+- The Svelte `GcodeViewer` passes `stock`, `collisions` and `dimensions` through.
+- The playground's Stock panel adds, edits, hides and deletes boxes, can add a box round
+  the path, and takes the tool radius. It keeps the stock in localStorage and saves and
+  loads it as JSON. A loaded file is untrusted: capped at 64 KB, at most 50 boxes, and
+  every field checked before use, corners and sizes within ±100 m (finite isn't enough:
+  1e308 would break the framing). Ids stay ones the next load accepts. Collisions join
+  the diagnostics list. The panel's result never reads as all clear when not everything
+  was looked at (reviewer, 2026-12-23): with no rapid judged it says only "No rapid
+  could be checked", and why; otherwise it says how many rapids were checked and how
+  many weren't, from `stockRapidCounts` (the worker's rapids by what the check does
+  with them). It adds "Tool radius 0: the centre line only" when it is, so a clean
+  check isn't read as safe for the bit. Box names reach the page as text only. A
+  Measure button toggles the measurements. The panel has a grid row of its own in the
+  left pane, so it can't overflow under the editor.
+
+**Consequences.** The operator can place boxes, show them, and see these warnings. A tool that isn't a straight cylinder (a holder wider than
 the cutter, say) isn't modelled. Give the larger radius if it matters. Other shapes,
 rotation, and a feed move rubbing the stock at the wrong depth are left for later.
+
+## ADR-0055: CI does each check once
+
+**Status:** Accepted, 2026-12-24. From an efficiency review of CI.
+
+**Decision.** Three steps of the `checks` job and one of `deploy-playground` did work
+another step had already done. Each now does only its own. Nothing is checked less.
+
+- **Upstream is characterised once a run.** The golden step
+  (`golden-legacy.cjs --check`) and the parity ledger (`parity.mjs --check`) each ran
+  every fixture through upstream's parser. The golden step now also saves upstream's
+  paths (`--paths-out`, in the job's temporary directory), and the ledger reads them
+  (`--paths`). The ledger refuses, and never characterises again or reads an older
+  file, when the file is missing or unreadable, is another format, was made in another
+  checkout, lacks a fixture, or holds a fixture whose source has changed since (by
+  SHA-256). It still checks each path against its golden's hash. The saved entry is
+  the whole of what `characterise()` returned, so nothing the ledger reads is left
+  out. Measured on the build machine: the ledger took 27 to 29 s and now takes 8 s;
+  its report (`--explain`) is byte-identical, and `docs/PARITY.md` is unchanged.
+  Locally, `parity.mjs` without `--paths` still characterises for itself.
+- **Each package's sources are type-checked once.** A package built by
+  `scripts/build-package.mjs` type-checks its sources as it builds (declarations
+  only, from `tsconfig.build.json`, which is `tsconfig.json`). Then CI's `pnpm
+typecheck` checked the same program again (`tsc --noEmit -p tsconfig.json`) before
+  the tests' config. CI now runs `typecheck:extra` in each package: the tests' config
+  for a built package, and the whole `typecheck` for the two the build doesn't check
+  (the Svelte components and the playground). `scripts/typecheck-ci.mjs` refuses,
+  before running anything, a package with `typecheck` but no `typecheck:extra`, a built
+  package whose `typecheck` isn't the build's check followed by its `typecheck:extra`,
+  a `tsconfig.build.json` that is anything but `{ "extends": "./tsconfig.json" }`, and an
+  unbuilt package whose two scripts differ. It also refuses a package with a
+  `tsconfig.json` and no `typecheck`, and a build script that no longer runs tsc on
+  `tsconfig.build.json` or mentions `noCheck` (the script says CI counts on it).
+  `--list` prints what each package checks, and where. Locally, `pnpm typecheck` still
+  runs everything, and **the release workflow keeps the full `pnpm typecheck`**, so a
+  hole in the guard would be caught before anything ships. Measured: 90.5 s of CPU
+  becomes 77.1 s; the wall time barely moves (30.5 to 28.2 s), since pnpm runs the
+  packages in parallel.
+- **The deploy builds only the site.** `deploy-playground` built the whole workspace.
+  It now builds the playground and the packages it depends on (core, viewer, editor).
+  The site's files hash the same either way. CPU 23 to 16 s; wall about the same.
+
+**Not done: TypeScript's incremental mode.** CI starts from a clean checkout each run,
+so a build-info file would have to be cached between runs to help, and a cached
+compiler state is one more thing that can be stale. Not running a check twice gets most
+of the saving with nothing to cache.

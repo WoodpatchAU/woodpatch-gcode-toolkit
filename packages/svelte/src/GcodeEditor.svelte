@@ -8,8 +8,15 @@ SPDX-License-Identifier: MIT
   diagnostics in the gutter, O-word folding, and line ↔ path sync.
 
   CodeMirror and the editor package are loaded by a dynamic import when the component
-  mounts. Until then (and during server rendering) it's an empty box. `value` is
-  bindable. Colours come from CSS custom properties, with dark defaults:
+  mounts. Until then (and during server rendering) it's an empty box.
+
+  Text goes IN through `value` (or `setText`) and comes OUT through `getText()`, read
+  when the host needs it: to save, download, check or send. Nothing copies the document
+  on a keystroke (a 25 MB program takes over 100 ms to copy), and a read can never be
+  stale, whatever triggered it. `onchange` says THAT the text changed (a version and the
+  length), so a host can mark itself unsaved or schedule a re-read.
+
+  Colours come from CSS custom properties, with dark defaults:
   --gcode-bg, --gcode-text, --gcode-panel, --gcode-muted, --gcode-line,
   --gcode-selection.
 -->
@@ -21,8 +28,17 @@ SPDX-License-Identifier: MIT
   import type { LoadedProgram } from '@woodpatch/gcode-viewer';
 
   interface Props {
-    /** The program text. Bindable: edits flow back out. */
+    /**
+     * The program to load. Setting it replaces the document; edits do NOT flow back into
+     * it: read the text with `getText()`. Setting the same string again does nothing
+     * (nothing changed), so to reload text that equals the last one, call `setText`.
+     */
     value?: string;
+    /**
+     * The document changed (an edit, or a new `value`). `version` counts changes from 1;
+     * `length` is in characters. No text: call `getText()` when you need it.
+     */
+    onchange?: ((change: { version: number; length: number }) => void) | undefined;
     /** Diagnostics to show in the gutter (a loaded program's). */
     diagnostics?: LoadedProgram['diagnostics'];
     /** A line to mark as the one picked on the path (scrolled to, cursor unmoved). */
@@ -36,8 +52,8 @@ SPDX-License-Identifier: MIT
     /**
      * The longest document allowed, in characters (UTF-16 code units, not bytes).
      * Default 20 Mi. An edit past it (paste, drop, typing) is refused, and so is a longer
-     * `value` from the host: the editor keeps its text and `value` is set back to it.
-     * Either way, `ontoolarge` is told.
+     * `value` or `setText` from the host: the editor keeps its text. Either way,
+     * `ontoolarge` is told.
      */
     maxLength?: number | undefined;
     /** Something longer than `maxLength` was refused; its length in characters. */
@@ -50,7 +66,8 @@ SPDX-License-Identifier: MIT
   }
 
   let {
-    value = $bindable(''),
+    value = '',
+    onchange,
     diagnostics = [],
     pathLine = null,
     oncursorline,
@@ -70,8 +87,15 @@ SPDX-License-Identifier: MIT
     showDiagnostics: typeof showDiagnostics;
     showPathLine: typeof showPathLine;
   } | null>(null);
-  /** The text the editor last reported, so an echo of it isn't dispatched back in. */
-  let echoed = '';
+  /** The last `value` taken from the host, so the same one isn't applied twice. */
+  let loaded = '';
+  /** The last `value` refused (past the cap), so it isn't tried, and reported, again. */
+  let rejected: string | null = null;
+  /** Document changes so far (onchange's version). */
+  let version = 0;
+  /** getText's copy, and the document it was made from: CodeMirror documents are
+   *  immutable, so the same document object means the same text. */
+  let copied: { doc: unknown; text: string } | null = null;
   /** Compartments for the settings that can change after mount, and how to fill them. */
   let settings: {
     readOnly: Compartment;
@@ -153,15 +177,17 @@ SPDX-License-Identifier: MIT
         themeOf: (d) => View.theme(themeSpec, { dark: d }),
       };
       // The cap applies to the first document too.
-      if (value.length > maxLength) {
-        ontoolarge?.(value.length);
-        value = '';
+      let first = value;
+      if (first.length > maxLength) {
+        ontoolarge?.(first.length);
+        rejected = first;
+        first = '';
       }
-      echoed = value;
+      loaded = first;
       editor = new View({
         parent: host,
         state: EditorState.create({
-          doc: value,
+          doc: first,
           extensions: [
             cmView.lineNumbers(),
             cmView.highlightActiveLineGutter(),
@@ -180,10 +206,11 @@ SPDX-License-Identifier: MIT
               queueMicrotask(() => ontoolarge?.(length));
               return [];
             }),
+            // No copy of the text here: only a count and the length (both O(1)).
             View.updateListener.of((u) => {
               if (!u.docChanged) return;
-              echoed = u.state.doc.toString();
-              value = echoed;
+              version++;
+              onchange?.({ version, length: u.state.doc.length });
             }),
             settings.theme.of(settings.themeOf(dark)),
             ...extensions,
@@ -201,22 +228,35 @@ SPDX-License-Identifier: MIT
   });
 
   // A new value from outside (a file opened, a sample picked) replaces the document.
-  // Past the cap it's refused, and `value` is set back to what the editor shows, so the
-  // two never disagree (and a host parsing `value` never reads text nobody can see).
+  // Only a value that was TAKEN counts as loaded: after a refused one, putting the old
+  // value back must do nothing, or it would wipe the edits the refusal kept.
   $effect(() => {
     const v = value;
-    if (!editor || v === echoed) return;
-    if (v.length > maxLength) {
-      ontoolarge?.(v.length);
-      value = echoed;
+    if (!editor) return;
+    // The loaded value again (put back after a refusal): nothing to do, and a later try
+    // at the refused one is a new try, reported again.
+    if (v === loaded) {
+      rejected = null;
       return;
     }
-    echoed = v;
-    editor.dispatch({
-      changes: { from: 0, to: editor.state.doc.length, insert: v },
-      filter: false,
-    });
+    if (v === rejected) return;
+    if (replace(v)) {
+      loaded = v;
+      rejected = null;
+    } else rejected = v;
   });
+
+  /** Replaces the document, unless it's past the cap. True when it was replaced. */
+  function replace(text: string): boolean {
+    if (!editor) return false;
+    if (text.length > maxLength) {
+      ontoolarge?.(text.length);
+      return false;
+    }
+    // filter: false, so the cap filter (meant for edits) doesn't eat the host's own text.
+    editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: text }, filter: false });
+    return true;
+  }
   $effect(() => {
     const on = readonly;
     if (editor && settings) editor.dispatch({ effects: settings.readOnly.reconfigure(settings.readOnlyOf(on)) });
@@ -231,6 +271,26 @@ SPDX-License-Identifier: MIT
   $effect(() => {
     if (editor && lib) lib.showPathLine(editor, pathLine);
   });
+
+  /**
+   * The document's text now, for saving, downloading, checking or sending. Copied when
+   * asked, never on a keystroke, and cached for the same document, so repeated reads of
+   * unchanged text cost one copy. Before CodeMirror has loaded, the `value` given.
+   */
+  export function getText(): string {
+    if (!editor) return value;
+    const doc = editor.state.doc;
+    if (copied?.doc !== doc) copied = { doc, text: doc.toString() };
+    return copied.text;
+  }
+
+  /**
+   * Loads `text`, even if it equals the last one (to revert edits, say). False if it
+   * was refused (past `maxLength`) or CodeMirror hasn't loaded yet.
+   */
+  export function setText(text: string): boolean {
+    return replace(text);
+  }
 
   /** Moves the cursor to a line (1-based), scrolls to it and focuses the editor. */
   export function goToLine(n: number): void {

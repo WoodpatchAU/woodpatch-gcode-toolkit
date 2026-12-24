@@ -59,7 +59,9 @@ await build({
   logLevel: 'warning',
 });
 
-// Declarations only; esbuild already produced the JavaScript.
+// Declarations only; esbuild already produced the JavaScript. This is also the package's
+// type-check of its sources: CI counts on it and doesn't check them again
+// (scripts/typecheck-ci.mjs, ADR-0055), which refuses this file if it stops checking.
 execFileSync(
   join(repoRoot, 'node_modules/.bin/tsc'),
   ['-p', 'tsconfig.build.json', '--emitDeclarationOnly'],
