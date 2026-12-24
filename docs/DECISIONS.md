@@ -1289,9 +1289,19 @@ the same palette, highlight and pick, so a host can offer both.
     editor) copies it and draws that line's segments: on the largest sample, one copy
     and a few segments instead of 226,631 segments and the grid. It costs a second
     canvas of the view's pixel size. A test counts the segments drawn.
-  - **The 3D view can be paused:** `GcodeViewer.setPaused(true)` while something covers
-    it. The playground pauses it while the plan is shown, so a cursor move no longer
-    renders a WebGL frame nobody can see. Resuming renders once.
+  - **The 3D view draws nothing while it has no size** (`display: none`); its resize
+    draws it when it gets one.
+  - **Withdrawn before merge: pausing the covered 3D view.** A `GcodeViewer.setPaused`
+    was tried, so that a cursor move while the plan covers the 3D view wouldn't render
+    a WebGL frame nobody sees. It made the browser test that picks a cut in the plan and
+    then switches to 3D fail intermittently (2 of about 7 CI runs, and 1 of 40 in a
+    logged experiment; never on main in 80 runs). In the failing run the page state was
+    right: the highlight was there, the view resumed, and it drew one frame with the
+    highlight. But that one frame drawn on resuming didn't reach the screen, and with
+    nothing else to draw, the cut stayed unhighlighted until the view moved. A person
+    would see the same. Without the pause the covered view keeps drawing, as before, so
+    its picture is current when it's uncovered. The saving was one cheap frame per change
+    while covered, not worth a highlight that can go missing.
 - **Not yet:** other planes (XZ, YZ), and a Z colour ramp for depth. Both are small
   additions to `plane.ts` if the playground or the apps want them.
 - **Browser tests** (the playground's Playwright suite): the plan draws, a click picks a

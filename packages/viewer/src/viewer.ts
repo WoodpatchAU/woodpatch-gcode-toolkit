@@ -89,8 +89,6 @@ export class GcodeViewer {
   /** The ghost program the ghost geometry was built from, and its centre. */
   private ghostFor: LoadedProgram | null = null;
   private ghostOrigin: readonly [number, number, number] = [0, 0, 0];
-  /** Set by the host while another view covers this one (setPaused). */
-  private paused = false;
   private readonly raycaster = new Raycaster();
   private readonly pickListeners = new Set<(e: PickEvent) => void>();
   private readonly renderListeners = new Set<(info: RenderInfo) => void>();
@@ -273,18 +271,6 @@ export class GcodeViewer {
     return () => this.pickListeners.delete(listener);
   }
 
-  /**
-   * Stops drawing while the view can't be seen (another view covers it), and starts
-   * again. Changes made while paused are kept, not drawn; resuming always draws once,
-   * whether or not anything changed. A view with no size (display: none) is skipped the
-   * same way without this, and drawn when it gets a size.
-   */
-  setPaused(paused: boolean): void {
-    if (this.disposed || this.paused === paused) return;
-    this.paused = paused;
-    if (!paused) this.requestRender();
-  }
-
   /** Listens for frames drawn (ADR-0031). Returns a function that stops listening. */
   onRender(listener: (info: RenderInfo) => void): () => void {
     this.renderListeners.add(listener);
@@ -368,9 +354,9 @@ export class GcodeViewer {
   // ── Internals ───────────────────────────────────────────────────────────
 
   private requestRender(): void {
-    // Hidden or covered: nothing to draw. Showing it again (setPaused(false), or the
-    // ResizeObserver's resize when it gets a size) draws it.
-    if (this.frame || this.paused || !this.hasSize()) return;
+    // Hidden (no size): nothing to draw. The ResizeObserver's resize draws it when it
+    // gets a size. A view that's only covered still draws (see ADR-0029's amendment).
+    if (this.frame || !this.hasSize()) return;
     this.frame = requestAnimationFrame(() => {
       this.frame = 0;
       const t0 = performance.now();

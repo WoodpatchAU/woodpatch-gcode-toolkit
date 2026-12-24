@@ -295,11 +295,8 @@ for (const b of viewButtons)
     if (name === 'plan') {
       if (planEl.hidden) planEl.hidden = false;
       else plan.fit(); // already showing: a second click re-frames
-      // The plan covers the 3D view: it draws nothing until it's shown again.
-      viewer.setPaused(true);
     } else {
       planEl.hidden = true;
-      viewer.setPaused(false);
       currentView = name as ViewName;
       viewer.setView(currentView);
     }
