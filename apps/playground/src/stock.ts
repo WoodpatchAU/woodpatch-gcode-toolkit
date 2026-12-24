@@ -248,8 +248,23 @@ export function installStockPanel(host: StockHost): {
       msg.textContent =
         p && shapes.length > 0 ? stockMessage(stockRapidCounts(p), n, more, state.toolRadius) : '';
     };
+    timer = undefined;
     if (now) run();
-    else timer = setTimeout(run, 150);
+    else
+      timer = setTimeout(() => {
+        timer = undefined;
+        run();
+      }, 150);
+  }
+
+  /**
+   * Says why a stock file wasn't loaded. A check still waiting on its timer (a box added
+   * just before) runs first: run later, it would write over the reason before anyone
+   * read it.
+   */
+  function refuse(text: string): void {
+    if (timer !== undefined) check(true);
+    msg.textContent = text;
   }
 
   function changed(redraw: boolean): void {
@@ -397,7 +412,7 @@ export function installStockPanel(host: StockHost): {
     input.value = ''; // the same file can be chosen again
     if (!f) return;
     if (f.size > MAX_FILE_BYTES) {
-      msg.textContent = `${f.name} is too big for a stock file; not loaded.`;
+      refuse(`${f.name} is too big for a stock file; not loaded.`);
       return;
     }
     void f.text().then((text) => {
@@ -405,12 +420,12 @@ export function installStockPanel(host: StockHost): {
       try {
         data = JSON.parse(text);
       } catch {
-        msg.textContent = `${f.name} isn't JSON; not loaded.`;
+        refuse(`${f.name} isn't JSON; not loaded.`);
         return;
       }
       const s = parseStock(data);
       if (typeof s === 'string') {
-        msg.textContent = `${f.name}: ${s}; not loaded.`;
+        refuse(`${f.name}: ${s}; not loaded.`);
         return;
       }
       state = s;

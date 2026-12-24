@@ -93,6 +93,23 @@ test('a stock file is saved, and a bad one is refused with the reason', async ({
   expect(problems).toEqual([]);
 });
 
+test('a refusal straight after a change stays on screen', async ({ page }) => {
+  const problems = watch(page);
+  await openPart(page);
+  // The box's re-check waits 150 ms; the file is refused well inside that. The check
+  // that was waiting mustn't then write over the reason.
+  await page.click('#stock-add');
+  await page.setInputFiles('#stock-import', {
+    name: 'bad.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from('not json'),
+  });
+  await expect(page.locator('#stock-msg')).toContainText("bad.json isn't JSON; not loaded.");
+  await page.waitForTimeout(400);
+  await expect(page.locator('#stock-msg')).toContainText("bad.json isn't JSON; not loaded.");
+  expect(problems).toEqual([]);
+});
+
 test('Measure shows the path box with its lengths, and hides it again', async ({ page }) => {
   const problems = watch(page);
   await openPart(page);
