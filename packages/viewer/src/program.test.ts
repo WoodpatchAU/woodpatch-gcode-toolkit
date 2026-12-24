@@ -120,7 +120,7 @@ describe('the worker protocol', () => {
   it('answers a request with the program and its buffers to transfer', () => {
     const { response, transfer } = handle({ id: 7, text: 'G0 X1', options: {} });
     expect(response).toMatchObject({ id: 7, ok: true });
-    expect(transfer).toHaveLength(3);
+    expect(transfer).toHaveLength(6);
     if (response.ok) expect(transferables(response.program)).toEqual(transfer);
   });
 });
