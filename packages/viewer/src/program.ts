@@ -8,6 +8,7 @@ import {
   parse,
   pathBounds,
   programChecks,
+  stockMoves,
   summarise,
   tessellate,
   type Diagnostic,
@@ -48,6 +49,30 @@ export interface LoadedProgram {
   readonly truncated: boolean;
   /** The dialect actually used. */
   readonly dialect: string;
+  /**
+   * The program's rapids as the stock check takes them (core `stockMoves`, ADR-0054),
+   * so a page can re-check as the stock changes without loading again. Kept apart
+   * from the drawn path, which joins points the machine may never travel between.
+   */
+  readonly rapids: StockRapids;
+}
+
+/** Bits of `StockRapids.flags`, per rapid. */
+export const RAPID_FROM_KNOWN = 1;
+export const RAPID_TO_KNOWN = 2;
+export const RAPID_APART = 4;
+/** The rapid is in a subprogram file (its line is that file's). */
+export const RAPID_SUBPROGRAM = 8;
+
+/** Rapids for the stock check, as typed arrays (transferred from the worker). */
+export interface StockRapids {
+  readonly count: number;
+  /** from x, y, z then to x, y, z per rapid: machine coordinates, mm. */
+  readonly ends: Float64Array;
+  /** The rapid's line (of its file). */
+  readonly line: Uint32Array;
+  /** RAPID_FROM_KNOWN | RAPID_TO_KNOWN | RAPID_APART | RAPID_SUBPROGRAM. */
+  readonly flags: Uint8Array;
 }
 
 export interface LoadOptions {
@@ -75,6 +100,7 @@ export function loadProgram(text: string, options: LoadOptions = {}): LoadedProg
     if (s && s.file === undefined) vertexLine[v] = s.line;
   }
   const bounds = pathBounds(result.steps);
+  const rapids = collectRapids(result.steps);
   // Whole-job checks (ADR-0035): the end code the controller needs, and the spindle
   // while cutting. The viewer loads jobs, so it runs them.
   const diagnostics: Diagnostic[] = [
@@ -102,10 +128,36 @@ export function loadProgram(text: string, options: LoadOptions = {}): LoadedProg
     coarsened: buffers.coarsened,
     truncated: buffers.truncated,
     dialect: dialect.id,
+    rapids,
   };
+}
+
+/** The steps' rapids, with what's known of each end resolved (core `stockMoves`). */
+function collectRapids(steps: Parameters<typeof stockMoves>[0]): StockRapids {
+  const moves = [...stockMoves(steps)].filter((m) => m.rapid);
+  const ends = new Float64Array(moves.length * 6);
+  const line = new Uint32Array(moves.length);
+  const flags = new Uint8Array(moves.length);
+  moves.forEach((m, i) => {
+    ends.set([m.from.X, m.from.Y, m.from.Z, m.to.X, m.to.Y, m.to.Z], i * 6);
+    line[i] = m.line;
+    flags[i] =
+      (m.fromKnown ? RAPID_FROM_KNOWN : 0) |
+      (m.toKnown ? RAPID_TO_KNOWN : 0) |
+      (m.apart ? RAPID_APART : 0) |
+      (m.file !== undefined ? RAPID_SUBPROGRAM : 0);
+  });
+  return { count: moves.length, ends, line, flags };
 }
 
 /** The ArrayBuffers of a LoadedProgram, for postMessage's transfer list. */
 export function transferables(p: LoadedProgram): ArrayBuffer[] {
-  return [p.positions.buffer, p.kind.buffer, p.vertexLine.buffer] as ArrayBuffer[];
+  return [
+    p.positions.buffer,
+    p.kind.buffer,
+    p.vertexLine.buffer,
+    p.rapids.ends.buffer,
+    p.rapids.line.buffer,
+    p.rapids.flags.buffer,
+  ] as ArrayBuffer[];
 }

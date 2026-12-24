@@ -3201,11 +3201,18 @@ up, with the numbers.
     to match a guessed file against.
   - A scope never sees another's entry, and a deployment (a new build) or a changed
     record never gets an old answer.
+  - (Amended 2026-12-24, an efficiency review:) identical requests IN FLIGHT at once share one
+    worker run, under the same key, so they never join across scopes. The run is
+    dropped while still queued only when every caller waiting on it has gone, and its
+    entry goes the moment it settles, so a failure is never handed to a later request.
+    At most one entry per request in flight. Identical requests from one scope then
+    take one worker, not one each against the scope's share.
 - **The log** is one JSON object per line on stdout (journald). Its fields are fixed:
   - the event, time, status, code and bytes;
   - the scope's pseudonym: an HMAC under a key derived (HKDF) with the info `scope-id`;
   - the G-code's HMAC under a key derived with the info `gcode:<scope>`, and its size;
-  - the parse, queue and run times, and whether it was cached.
+  - the parse, queue and run times, whether it was cached, and whether it joined an
+    identical request's run (`joined`).
 
   It never holds the G-code, a diagnostic, an error's message, or a scope as sent.
   Every per-scope info starts with the fixed `gcode:`, and the pseudonyms' info is
@@ -3988,3 +3995,103 @@ more slowly than its setting.
 **Consequences.** The machine's G10 is checked by the operator at each run, until it has
 been confirmed on the machine. The programs overwrite G54.1 P100, so a machine that uses
 it for real work can't run them as they are. CALIBRATION.md §4a has the steps.
+
+## ADR-0054: Stock, and rapids that reach into it
+
+**Status:** Accepted, 2026-11-17 (the operator's request; outline to review the same day).
+
+**Context.** On some jobs the spindle can't rise above the work. The machine's highest Z
+is below the workpiece's top, so every travel has to go round it. A preview that draws
+the path alone can't show that a rapid goes straight through the stock. Only the
+operator knows where the stock is.
+
+**Decision.**
+
+- **Stock is shapes the caller supplies**, in the program's starting work frame:
+  positions as interpreted, which are G54's when no work offsets are supplied. The stock
+  is fixed to the table, but how a position after G55, G92 or G53, or under cutter
+  compensation, relates to that frame isn't known. So the check reads each move's
+  `TravelFrame` (ADR-0041) and judges a position only where every axis carries the
+  starting offsets' id. A rapid ending anywhere else isn't judged, and one info
+  diagnostic (`STOCK_NOT_CHECKED`) counts those rapids from the first one's line. Even a
+  return to G54 after G55 is skipped, since the interpreter can't tell the offsets came
+  back unchanged. A skipped check can miss a crash, but it never invents one (reviewer,
+  2026-11-17).
+- **A tool length change keeps the work frame** (reviewer, 2026-12-23). M6, M6.1, G43
+  and G49 give Z a new travel-check id, since the machine's Z moves by a length the
+  preview doesn't know. But a tool length offset doesn't move the WORK frame: it makes
+  the programmed Z the tip's Z in it, whichever tool is in, and the tip in the work
+  frame is what this check compares. So `TravelFrame` carries a second id per axis,
+  `work`, that sees through tool length changes, and the stock check reads that one.
+  The travel check's `ids` are unchanged. Coordinate system changes, G10 to the active
+  system, G92/G52 and G53 still set a move apart. **This assumes the tool lengths are
+  set correctly on the machine**: a wrong one is a crash the check can't see. Without
+  it, an ordinary CAM header (G49, or a tool change) would have switched the check off
+  for the rest of the program.
+- **Boxes only for now:** square to the axes, placed by the lowest corner, sized along
+  X, Y and Z. `StockShape` is a tagged union (`kind: 'box'`) so that cylinders, spheres
+  and other prisms can join it without breaking callers. `validateStock` names what's
+  wrong, and `checkStock` refuses invalid shapes rather than guessing.
+- **Only rapids are flagged** (`STOCK_RAPID_COLLISION`). A feed move into stock is
+  cutting, which is the point.
+- **The tool is a vertical cylinder of the given radius, from its tip upwards.** A rapid
+  collides where, at some point along it, the tip is below a box's top and the tool's
+  circle overlaps the footprint. That includes passing under a box, because the shank
+  would go through it. The test is exact:
+  - clip the move to the part where the tip is below the top;
+  - minimise the footprint's signed distance along it, which is convex, so a ternary
+    search finds the minimum;
+  - compare that with the radius.
+    Touching is not a collision, so a bit parked against the stock stays quiet. The radius
+    defaults to 0, the centre line, because a program doesn't say what cutter it uses.
+- **An axis the program hasn't commanded yet is the interpreter's assumption** (0), not
+  a real place. A move ending with such an axis isn't judged. A move starting from one
+  is judged only where it ends. So the usual CAM opening, X and Y first and then Z down
+  to a clearance height, is quiet. The first move's start is likewise unknown, unless
+  the caller interpreted from the machine's real start and says so (`startKnown`).
+- **`checkStockMoves` takes plain moves** (from, to, whether a rapid, the line), so a
+  caller that keeps moves rather than steps runs the same check. `stockMoves` gives a
+  program's moves with what's known of each end already resolved, and `checkStock` is
+  `checkStockMoves` on them. The viewer keeps that list, not its drawn vertices: a drawn
+  path joins points the machine may never travel between, such as a park at an unknown
+  home.
+- **One warning per rapid**, naming the first box it meets, up to a cap (100, or a whole
+  number of 1 or more), then one counting the rest. The point given is the tip's lowest
+  while the tool overlaps, so a plunge reports its depth, not its entry. Like the travel
+  check, the message gives numbers, the line and the shape's own name, capped at 64
+  characters and JSON-escaped, never program text. A move that isn't finite numbers is
+  refused, not passed as clear.
+
+**In the viewer and playground:**
+
+- `GcodeViewer.setStock` draws each visible box with translucent faces and solid edges,
+  and the views frame it with the path. `showCollisions(lines)` draws those lines on top
+  in their own colour, through the stock. The worker keeps the program's rapids as the
+  core's `stockMoves` resolved them (`LoadedProgram.rapids`, typed arrays, transferred),
+  and `stockCollisions` runs `checkStockMoves` on them. So a page re-checks as the stock
+  changes without loading the program again, and gets exactly `checkStock`'s result.
+  The drawn path isn't used: it joins points the machine may never travel between, and
+  it can be coarsened or truncated. `GcodeViewer.dispose` frees the collision material
+  too.
+- `showDimensions(on)` draws the box round the drawn path, dashed, with dimension lines
+  for X, Y and Z and the lowest and highest corners' coordinates. The labels are DOM
+  elements (three's CSS2DRenderer, set with textContent) over the canvas, created the
+  first time measurements are shown.
+- The Svelte `GcodeViewer` passes `stock`, `collisions` and `dimensions` through.
+- The playground's Stock panel adds, edits, hides and deletes boxes, can add a box round
+  the path, and takes the tool radius. It keeps the stock in localStorage and saves and
+  loads it as JSON. A loaded file is untrusted: capped at 64 KB, at most 50 boxes, and
+  every field checked before use, corners and sizes within ±100 m (finite isn't enough:
+  1e308 would break the framing). Ids stay ones the next load accepts. Collisions join
+  the diagnostics list. The panel's result never reads as all clear when not everything
+  was looked at (reviewer, 2026-12-23): with no rapid judged it says only "No rapid
+  could be checked", and why; otherwise it says how many rapids were checked and how
+  many weren't, from `stockRapidCounts` (the worker's rapids by what the check does
+  with them). It adds "Tool radius 0: the centre line only" when it is, so a clean
+  check isn't read as safe for the bit. Box names reach the page as text only. A
+  Measure button toggles the measurements. The panel has a grid row of its own in the
+  left pane, so it can't overflow under the editor.
+
+**Consequences.** The operator can place boxes, show them, and see these warnings. A tool that isn't a straight cylinder (a holder wider than
+the cutter, say) isn't modelled. Give the larger radius if it matters. Other shapes,
+rotation, and a feed move rubbing the stock at the wrong depth are left for later.
