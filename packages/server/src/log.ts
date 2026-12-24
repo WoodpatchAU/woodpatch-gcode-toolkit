@@ -29,6 +29,8 @@ export interface RequestLog {
   queueMs?: number;
   runMs?: number;
   cached?: boolean;
+  /** It shared the run of an identical request already in flight. */
+  joined?: boolean;
 }
 
 /** At least this many bytes of secret (SHA-256's block of entropy). */
@@ -80,6 +82,7 @@ export class Logger {
       ...(r.queueMs !== undefined ? { queueMs: Math.round(r.queueMs) } : {}),
       ...(r.runMs !== undefined ? { runMs: Math.round(r.runMs) } : {}),
       ...(r.cached !== undefined ? { cached: r.cached } : {}),
+      ...(r.joined === true ? { joined: true } : {}),
     });
   }
 
