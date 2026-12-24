@@ -3230,11 +3230,18 @@ up, with the numbers.
     to match a guessed file against.
   - A scope never sees another's entry, and a deployment (a new build) or a changed
     record never gets an old answer.
+  - (Amended 2026-12-24, an efficiency review:) identical requests IN FLIGHT at once share one
+    worker run, under the same key, so they never join across scopes. The run is
+    dropped while still queued only when every caller waiting on it has gone, and its
+    entry goes the moment it settles, so a failure is never handed to a later request.
+    At most one entry per request in flight. Identical requests from one scope then
+    take one worker, not one each against the scope's share.
 - **The log** is one JSON object per line on stdout (journald). Its fields are fixed:
   - the event, time, status, code and bytes;
   - the scope's pseudonym: an HMAC under a key derived (HKDF) with the info `scope-id`;
   - the G-code's HMAC under a key derived with the info `gcode:<scope>`, and its size;
-  - the parse, queue and run times, and whether it was cached.
+  - the parse, queue and run times, whether it was cached, and whether it joined an
+    identical request's run (`joined`).
 
   It never holds the G-code, a diagnostic, an error's message, or a scope as sent.
   Every per-scope info starts with the fixed `gcode:`, and the pseudonyms' info is
@@ -4084,7 +4091,36 @@ operator knows where the stock is.
   characters and JSON-escaped, never program text. A move that isn't finite numbers is
   refused, not passed as clear.
 
-**Consequences.** The viewer and playground (next) let the operator place boxes, show
-them, and list these warnings. A tool that isn't a straight cylinder (a holder wider than
+**In the viewer and playground:**
+
+- `GcodeViewer.setStock` draws each visible box with translucent faces and solid edges,
+  and the views frame it with the path. `showCollisions(lines)` draws those lines on top
+  in their own colour, through the stock. The worker keeps the program's rapids as the
+  core's `stockMoves` resolved them (`LoadedProgram.rapids`, typed arrays, transferred),
+  and `stockCollisions` runs `checkStockMoves` on them. So a page re-checks as the stock
+  changes without loading the program again, and gets exactly `checkStock`'s result.
+  The drawn path isn't used: it joins points the machine may never travel between, and
+  it can be coarsened or truncated. `GcodeViewer.dispose` frees the collision material
+  too.
+- `showDimensions(on)` draws the box round the drawn path, dashed, with dimension lines
+  for X, Y and Z and the lowest and highest corners' coordinates. The labels are DOM
+  elements (three's CSS2DRenderer, set with textContent) over the canvas, created the
+  first time measurements are shown.
+- The Svelte `GcodeViewer` passes `stock`, `collisions` and `dimensions` through.
+- The playground's Stock panel adds, edits, hides and deletes boxes, can add a box round
+  the path, and takes the tool radius. It keeps the stock in localStorage and saves and
+  loads it as JSON. A loaded file is untrusted: capped at 64 KB, at most 50 boxes, and
+  every field checked before use, corners and sizes within ±100 m (finite isn't enough:
+  1e308 would break the framing). Ids stay ones the next load accepts. Collisions join
+  the diagnostics list. The panel's result never reads as all clear when not everything
+  was looked at (reviewer, 2026-12-23): with no rapid judged it says only "No rapid
+  could be checked", and why; otherwise it says how many rapids were checked and how
+  many weren't, from `stockRapidCounts` (the worker's rapids by what the check does
+  with them). It adds "Tool radius 0: the centre line only" when it is, so a clean
+  check isn't read as safe for the bit. Box names reach the page as text only. A
+  Measure button toggles the measurements. The panel has a grid row of its own in the
+  left pane, so it can't overflow under the editor.
+
+**Consequences.** The operator can place boxes, show them, and see these warnings. A tool that isn't a straight cylinder (a holder wider than
 the cutter, say) isn't modelled. Give the larger radius if it matters. Other shapes,
 rotation, and a feed move rubbing the stock at the wrong depth are left for later.
