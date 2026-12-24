@@ -128,7 +128,9 @@ async function cursorTo(page: Page, line: number): Promise<void> {
   await expect(page.locator('.cm-lineNumbers .cm-activeLineGutter')).toHaveText(String(line));
 }
 
-for (const [k, s] of Array.from({ length: 24 }, () => SAMPLES).flat().entries()) {
+for (const [k, s] of Array.from({ length: 24 }, () => SAMPLES)
+  .flat()
+  .entries()) {
   test(`#${k} ${s.file}: framed in 3D and 2D, in the path colours, and highlights the cursor's line`, async ({
     page,
   }) => {
