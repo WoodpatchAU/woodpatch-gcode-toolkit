@@ -427,6 +427,9 @@ class TransformRunner {
       };
       const onMessageError = () => {
         cleanup();
+        // End the worker too, as onError does: a recipe would otherwise run on through
+        // its remaining steps, with the next run waiting behind it (review of #101).
+        drop();
         reject(new Error("the worker's reply couldn't be read"));
       };
       const cleanup = () => {
