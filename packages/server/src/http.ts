@@ -21,7 +21,7 @@ import {
   type ErrorCode,
 } from './contract.js';
 import type { Logger, RequestLog } from './log.js';
-import type { WorkerPool } from './pool.js';
+import type { Done, WorkerPool } from './pool.js';
 
 export interface ServerParts {
   pool: WorkerPool;
@@ -126,6 +126,17 @@ export function createEstimateServer(parts: ServerParts): Server {
   // most LARGE_IN_FLIGHT, so a request never waits behind more than one other big parse
   // on the main thread (ADR-0045's contended bound).
   let largeInFlight = 0;
+  /**
+   * Estimates being worked out now, by cache key, so identical requests that arrive
+   * together share one run instead of each taking a worker (an efficiency review). The key
+   * is the response cache's: an HMAC-SHA256 of the scope, the G-code's SHA-256, the
+   * record's content hash, this build and the UTC day, so it covers everything the
+   * answer depends on, and the scope keeps one caller from learning, by timing, that
+   * another sent the same file. An entry goes the moment its run settles, so a failure
+   * is never handed to a later request. At most `cap` entries (one per request in
+   * flight at most); past that, a request runs on its own.
+   */
+  const shared = new Map<string, Shared>();
   const server = createServer(
     {
       headersTimeout: budgets.headersMs,
@@ -278,10 +289,8 @@ export function createEstimateServer(parts: ServerParts): Server {
 
     // The record goes as JSON text: its content hash is of the parsed values, so the
     // worker reads the same record and checks it gets the same hash.
-    const done = await pool.submit(
-      { scope, gcode, machine: JSON.stringify(record), recordHash, build, today },
-      gone,
-    );
+    const job = { scope, gcode, machine: JSON.stringify(record), recordHash, build, today };
+    const done = await run(key, job, gone, log);
     log.queueMs = done.queueMs;
     log.runMs = done.runMs;
     if (done.outcome.kind === 'error') return fail(done.outcome.code);
@@ -291,8 +300,57 @@ export function createEstimateServer(parts: ServerParts): Server {
     log.cached = false;
   }
 
+  /**
+   * The pool's answer for `job`, shared with any identical request already in flight.
+   * The run is dropped (while still queued) only when EVERY request waiting on it has
+   * gone: one caller hanging up never cancels another's answer.
+   */
+  function run(
+    key: string,
+    job: Parameters<WorkerPool['submit']>[0],
+    gone: AbortSignal,
+    log: RequestLog,
+  ): Promise<Done> {
+    // A request already gone gets the pool's own answer for that, and joins nothing.
+    if (gone.aborted) return pool.submit(job, gone);
+    let s = shared.get(key);
+    if (s) {
+      log.joined = true;
+    } else {
+      if (shared.size >= cap) return pool.submit(job, gone);
+      const controller = new AbortController();
+      // The delete runs in a later microtask, so always after the set below.
+      const done = pool.submit(job, controller.signal).then((d) => {
+        shared.delete(key);
+        return d;
+      });
+      s = { waiters: 0, controller, done };
+      shared.set(key, s);
+    }
+    const entry = s;
+    entry.waiters++;
+    gone.addEventListener(
+      'abort',
+      () => {
+        entry.waiters--;
+        if (entry.waiters === 0) entry.controller.abort();
+      },
+      { once: true },
+    );
+    return entry.done;
+  }
+
   // A backstop below the in-flight cap's own answer: idle keep-alive connections count
   // too, so a little room above it.
   server.maxConnections = cap + 4;
   return server;
+}
+
+/** One run of the pool shared by identical requests in flight (see `shared`). */
+interface Shared {
+  /** Requests waiting on it whose clients are still there. */
+  waiters: number;
+  /** Aborted when the last waiter goes, so a still-queued run is dropped. */
+  readonly controller: AbortController;
+  readonly done: Promise<Done>;
 }
