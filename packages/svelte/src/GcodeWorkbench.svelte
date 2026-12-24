@@ -7,7 +7,8 @@ SPDX-License-Identifier: MIT
   The editor and the viewer in sync, reading the program in a worker: the playground's
   core, as one component. The cursor highlights its path, and a click on the path marks
   its line. Edits are re-read `delay` ms after typing stops; a newer read cancels the
-  older one.
+  older one. As with GcodeEditor, `value` loads a program and `getText()` reads the
+  text back (to save, download, check or send); `onchange` says that it changed.
 
   The host supplies the worker, because only the host's bundler can build it:
 
@@ -16,7 +17,8 @@ SPDX-License-Identifier: MIT
 
       <GcodeWorkbench
         createWorker={() => new Worker(new URL('./gcode-worker.ts', import.meta.url), { type: 'module' })}
-        bind:value bind:program />
+        {value} bind:program bind:this={workbench} />
+      // To save: workbench.getText()
 -->
 <script lang="ts">
   import { onMount } from 'svelte';
@@ -25,8 +27,10 @@ SPDX-License-Identifier: MIT
   import GcodeViewer from './GcodeViewer.svelte';
 
   interface Props {
-    /** The program text. Bindable. */
+    /** The program to load: see GcodeEditor. Edits don't flow back; use `getText()`. */
     value?: string;
+    /** The text changed: see GcodeEditor. */
+    onchange?: ((change: { version: number; length: number }) => void) | undefined;
     /** The controller dialect id: 'generic' (default), 'linuxcnc-2.9', 'masso-g3-5.13'. */
     dialect?: string;
     /** Makes the worker that reads programs. See the component's doc comment. */
@@ -55,7 +59,8 @@ SPDX-License-Identifier: MIT
   }
 
   let {
-    value = $bindable(''),
+    value = '',
+    onchange,
     dialect = 'generic',
     createWorker,
     program = $bindable(null),
@@ -76,6 +81,8 @@ SPDX-License-Identifier: MIT
   let cursor = $state<number | null>(null);
   let picked = $state<number | null>(null);
   let editorRef: GcodeEditor;
+  /** Bumped on every document change, so the re-read below follows edits. */
+  let edits = $state(0);
   let viewerRef: GcodeViewer;
 
   // The MIT notice (ADR-0030). It sits on the onMount call because a bundler keeps a
@@ -124,13 +131,16 @@ SPDX-License-Identifier: MIT
     };
   });
 
-  // Re-read the program a moment after the text or the dialect last changed.
+  // Re-read the program a moment after the text or the dialect last changed. The text
+  // is read when the timer fires, once, not on each keystroke.
   $effect(() => {
-    const text = value;
+    void edits;
+    void value;
     const d = dialect;
     const l = loader;
     if (!l) return;
     const timer = setTimeout(() => {
+      const text = editorRef?.getText() ?? value;
       const t0 = performance.now();
       l.load(text, { dialect: d }).then(
         (p) => {
@@ -152,6 +162,15 @@ SPDX-License-Identifier: MIT
     cursor = e.line;
   }
 
+  /** The text now: see GcodeEditor's getText. */
+  export function getText(): string {
+    return editorRef?.getText() ?? value;
+  }
+  /** Loads text even if it equals the last: see GcodeEditor's setText. */
+  export function setText(text: string): boolean {
+    return editorRef?.setText(text) ?? false;
+  }
+
   /** Moves the editor to a line (for example, a diagnostic's). */
   export function goToLine(n: number): void {
     editorRef?.goToLine(n);
@@ -165,7 +184,11 @@ SPDX-License-Identifier: MIT
 <div class="gcode-workbench {className}">
   <GcodeEditor
     bind:this={editorRef}
-    bind:value
+    {value}
+    onchange={(c) => {
+      edits++;
+      onchange?.(c);
+    }}
     diagnostics={program?.diagnostics ?? []}
     pathLine={picked}
     oncursorline={(n) => (cursor = n)}

@@ -9,11 +9,11 @@ Svelte 5 components for G-code: the toolkit's editor and viewer (3D and 2D plan)
 sync (ADR-0030). **Shipped as source.** Your Svelte compiles the `.svelte` files, so they
 work with whichever Vite and Svelte 5 your app uses.
 
-| Component        | What it is                                                                           |
-| ---------------- | ------------------------------------------------------------------------------------ |
-| `GcodeWorkbench` | Editor + viewer in sync, reading the program in a worker. The playground's core.     |
-| `GcodeViewer`    | The toolpath: `mode` `'3d'` (three.js) or `'plan'` (Canvas 2D).                      |
-| `GcodeEditor`    | CodeMirror 6 with G-code highlighting, diagnostics and folding. `value` is bindable. |
+| Component        | What it is                                                                       |
+| ---------------- | -------------------------------------------------------------------------------- |
+| `GcodeWorkbench` | Editor + viewer in sync, reading the program in a worker. The playground's core. |
+| `GcodeViewer`    | The toolpath: `mode` `'3d'` (three.js) or `'plan'` (Canvas 2D).                  |
+| `GcodeEditor`    | CodeMirror 6 with G-code highlighting, diagnostics and folding.                  |
 
 ```svelte
 <script lang="ts">
@@ -21,10 +21,18 @@ work with whichever Vite and Svelte 5 your app uses.
 
   let value = $state('G21 G90\nG0 X10 Y10\nG1 Z-1 F100\nG2 X20 Y10 R5');
   let program = $state.raw<LoadedProgram | null>(null); // raw: see below
+  let workbench: ReturnType<typeof GcodeWorkbench>;
+  let unsaved = $state(false);
+  const save = () => {
+    download(workbench.getText()); // your own download(): the text now, edits included
+    unsaved = false;
+  };
 </script>
 
 <GcodeWorkbench
-  bind:value
+  bind:this={workbench}
+  {value}
+  onchange={() => (unsaved = true)}
   bind:program
   dialect="masso-g3-5.13"
   createWorker={() =>
@@ -60,9 +68,19 @@ import '@woodpatch/gcode-svelte/worker';
   island hydrates. (A test fails if a component ever imports them statically.)
 - **Bind `program` to `$state.raw`.** A loaded program holds large typed arrays. Plain
   `$state` would wrap it in Svelte's deep proxy for no benefit.
+- **Text goes in through `value`, and comes out through `getText()`.** Read it with
+  `getText()` (via `bind:this`) whenever you save, download, check or send: it returns
+  the document as it is at that moment, edits included, whatever triggered the read.
+  Edits don't flow back into `value`, because copying a large program on every
+  keystroke is slow (one copy of a 25 MB file takes over 100 ms). `onchange({ version,
+length })` says that the text changed, without the text, so you can mark the file
+  unsaved. Setting `value` to the string it already has does nothing; to reload the same
+  text (to revert edits), call `setText(text)`.
 - **Input is capped** at 20 Mi characters (`maxLength`: UTF-16 code units, not bytes).
-  An edit past it is refused. So is a longer `value` from your app: the editor keeps its
-  text and `value` is set back to it. Either way, `ontoolarge(length)` is called. Cap
+  An edit past it is refused. So is a longer `value` or `setText` from your app: the
+  editor keeps its text. Either way, `ontoolarge(length)` is called. An over-long
+  FIRST value starts the editor empty, so don't offer Save over the original file after
+  that: `getText()` would give an empty program. Cap
   files your app opens by size before reading them, as the playground does.
 - **`onerror`** reports a part that failed to load (a chunk error, a CSP block), and on
   the workbench, a program that failed to read or took too long.
@@ -72,6 +90,7 @@ import '@woodpatch/gcode-svelte/worker';
   `--gcode-bg`, `--gcode-text`, `--gcode-panel`, `--gcode-muted`, `--gcode-line`,
   `--gcode-selection`; `--gcode-columns` sets the workbench's grid columns. Pass
   `dark={false}` to `GcodeEditor` for the light token colours.
-- **Imperative bits** via `bind:this`: `GcodeViewer.fit()`, `GcodeEditor.goToLine(n)`,
-  `GcodeWorkbench.fit()` and `.goToLine(n)` (for example, from a diagnostics list).
+- **Imperative bits** via `bind:this`: `GcodeViewer.fit()`; `GcodeEditor.getText()`,
+  `.setText(text)` and `.goToLine(n)`; `GcodeWorkbench.getText()`, `.setText(text)`,
+  `.fit()` and `.goToLine(n)` (for example, from a diagnostics list).
 - Render diagnostics as text, never HTML: a message can quote the G-code it's about.

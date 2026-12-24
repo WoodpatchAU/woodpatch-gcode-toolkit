@@ -239,20 +239,130 @@ describe('GcodeEditor', () => {
     return v;
   };
 
-  it('shows the value, takes new values, and binds edits back out', async () => {
+  type Editor = { getText(): string; setText(t: string): boolean };
+  /** Types `text` at the end, one character per transaction, as a user would. */
+  const type = (v: Awaited<ReturnType<typeof view>>, text: string) => {
+    for (const ch of text)
+      v.dispatch({ changes: { from: v.state.doc.length, insert: ch }, userEvent: 'input.type' });
+  };
+
+  it('shows the value, takes new values, and getText reads the edits', async () => {
     const { GcodeEditor } = await import('./index.js');
     const props = $state({ value: 'G0 X1' });
-    app = mount(GcodeEditor, { target, props });
+    const ed = (app = mount(GcodeEditor, { target, props })) as unknown as Editor;
     await vi.waitFor(() => expect(content()).toContain('G0 X1'));
 
     props.value = 'G1 Y2 F100';
     flushSync();
     expect(content()).toContain('G1 Y2 F100');
 
-    const v = await view();
-    v.dispatch({ changes: { from: v.state.doc.length, insert: '\nM30' } });
+    type(await view(), '\nM30');
+    expect(ed.getText()).toBe('G1 Y2 F100\nM30');
+    expect(props.value).toBe('G1 Y2 F100'); // edits don't flow back into value
+  });
+
+  describe('a read straight after typing gets the last character, however it is asked for', () => {
+    const setup = async (extensions: unknown[] = []) => {
+      const { GcodeEditor } = await import('./index.js');
+      const ed = (app = mount(GcodeEditor, {
+        target,
+        props: { value: 'G0', extensions: extensions as never },
+      })) as unknown as Editor;
+      await vi.waitFor(() => expect(content()).toContain('G0'));
+      return { ed, v: await view() };
+    };
+
+    it('by a button: pointerdown, then click', async () => {
+      const { ed, v } = await setup();
+      let saved = '';
+      const button = document.createElement('button');
+      button.addEventListener('click', () => (saved = ed.getText()));
+      target.append(button);
+      type(v, ' X1');
+      button.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+      button.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      expect(saved).toBe('G0 X1');
+    });
+
+    it('by element.click(), with no pointer or key before it', async () => {
+      const { ed, v } = await setup();
+      let saved = '';
+      const button = document.createElement('button');
+      button.addEventListener('click', () => (saved = ed.getText()));
+      target.append(button);
+      type(v, ' X2');
+      button.click();
+      expect(saved).toBe('G0 X2');
+    });
+
+    it('by Ctrl+S pressed in the editor', async () => {
+      const { keymap } = await import('@codemirror/view');
+      let saved = '';
+      // The host's own save key, reading the editor it's in (set once it has mounted).
+      const host: { ed?: Editor } = {};
+      const save = keymap.of([
+        { key: 'Ctrl-s', run: () => ((saved = host.ed?.getText() ?? ''), true) },
+      ]);
+      const s = await setup([save]);
+      host.ed = s.ed;
+      type(s.v, ' X3');
+      s.v.contentDOM.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 's', code: 'KeyS', ctrlKey: true, bubbles: true }),
+      );
+      expect(saved).toBe('G0 X3');
+    });
+
+    it('from a timer', async () => {
+      const { ed, v } = await setup();
+      type(v, ' X4');
+      const saved = await new Promise<string>((r) => setTimeout(() => r(ed.getText()), 0));
+      expect(saved).toBe('G0 X4');
+    });
+
+    it('50 keystrokes with no read copy nothing; reads of unchanged text copy once', async () => {
+      const { Text } = await import('@codemirror/state');
+      const { ed, v } = await setup();
+      const copies = vi.spyOn(Text.prototype, 'toString');
+      try {
+        type(v, ' X1 Y2 Z3 '.repeat(5));
+        expect(copies).not.toHaveBeenCalled();
+        const a = ed.getText();
+        const b = ed.getText();
+        expect(a).toBe(b);
+        expect(copies).toHaveBeenCalledTimes(1);
+      } finally {
+        copies.mockRestore();
+      }
+    });
+  });
+
+  it('says that the text changed, with a version and the length, but no text', async () => {
+    const { GcodeEditor } = await import('./index.js');
+    const changes: unknown[] = [];
+    const props = $state({ value: 'G0', onchange: (c: unknown) => changes.push(c) });
+    app = mount(GcodeEditor, { target, props });
+    await vi.waitFor(() => expect(content()).toContain('G0'));
+    type(await view(), ' X');
+    props.value = 'M30';
     flushSync();
-    expect(props.value).toBe('G1 Y2 F100\nM30');
+    expect(changes).toEqual([
+      { version: 1, length: 3 },
+      { version: 2, length: 4 },
+      { version: 3, length: 3 },
+    ]);
+  });
+
+  it('setText reloads text equal to the last value, reverting edits', async () => {
+    const { GcodeEditor } = await import('./index.js');
+    const props = $state({ value: 'G0' });
+    const ed = (app = mount(GcodeEditor, { target, props })) as unknown as Editor;
+    await vi.waitFor(() => expect(content()).toContain('G0'));
+    type(await view(), ' X9');
+    props.value = 'G0'; // the same string: nothing changed, so nothing happens
+    flushSync();
+    expect(ed.getText()).toBe('G0 X9');
+    expect(ed.setText('G0')).toBe(true);
+    expect(ed.getText()).toBe('G0');
   });
 
   it('refuses an edit past maxLength, and says so', async () => {
@@ -263,17 +373,16 @@ describe('GcodeEditor', () => {
       maxLength: 10,
       ontoolarge: (n: number) => refused.push(n),
     });
-    app = mount(GcodeEditor, { target, props });
+    const ed = (app = mount(GcodeEditor, { target, props })) as unknown as Editor;
     await vi.waitFor(() => expect(content()).toContain('G0'));
     const v = await view();
     v.dispatch({ changes: { from: 2, insert: ' X123456789' } });
     flushSync();
-    expect(v.state.doc.toString()).toBe('G0');
-    expect(props.value).toBe('G0');
+    expect(ed.getText()).toBe('G0');
     await vi.waitFor(() => expect(refused).toEqual([13]));
   });
 
-  it('refuses an oversized value from the host, keeping editor and value in step', async () => {
+  it('refuses an oversized value or setText from the host, keeping its text', async () => {
     // Review of #27: the cap filtered the host's own replace too, so the editor kept
     // its text while `value` (and anything parsing it) moved on.
     const { GcodeEditor } = await import('./index.js');
@@ -283,17 +392,43 @@ describe('GcodeEditor', () => {
       maxLength: 10,
       ontoolarge: (n: number) => refused.push(n),
     });
-    app = mount(GcodeEditor, { target, props });
+    const ed = (app = mount(GcodeEditor, { target, props })) as unknown as Editor;
     await vi.waitFor(() => expect(content()).toContain('G0'));
     props.value = 'G1 X123456789';
     flushSync();
-    expect((await view()).state.doc.toString()).toBe('G0');
-    expect(props.value).toBe('G0');
-    expect(refused).toEqual([13]);
+    expect(ed.getText()).toBe('G0');
+    expect(ed.setText('G1 X1234567890')).toBe(false);
+    expect(ed.getText()).toBe('G0');
+    expect(refused).toEqual([13, 14]);
     // Within the cap, the host's value always lands (the cap filter doesn't eat it).
     props.value = 'G1 X1';
     flushSync();
     expect((await view()).state.doc.toString()).toBe('G1 X1');
+  });
+
+  it('keeps the edits when a refused value is followed by the old value again', async () => {
+    // Review of #100: a refused value was remembered as loaded, so putting the old one
+    // back replaced the document and lost the edits the refusal had kept.
+    const { GcodeEditor } = await import('./index.js');
+    const refused: number[] = [];
+    const props = $state({
+      value: 'G0',
+      maxLength: 10,
+      ontoolarge: (n: number) => refused.push(n),
+    });
+    const ed = (app = mount(GcodeEditor, { target, props })) as unknown as Editor;
+    await vi.waitFor(() => expect(content()).toContain('G0'));
+    type(await view(), ' X1');
+    props.value = 'G1 X123456789'; // refused
+    flushSync();
+    props.value = 'G0'; // the host puts its value back
+    flushSync();
+    expect(ed.getText()).toBe('G0 X1');
+    // Trying the same over-long file again is a new try: refused and reported again.
+    props.value = 'G1 X123456789';
+    flushSync();
+    expect(refused).toEqual([13, 13]);
+    expect(ed.getText()).toBe('G0 X1');
   });
 
   it('applies the cap to the first value too', async () => {
@@ -307,7 +442,6 @@ describe('GcodeEditor', () => {
     app = mount(GcodeEditor, { target, props });
     await vi.waitFor(() => expect(target.querySelector('.cm-editor')).not.toBeNull());
     expect((await view()).state.doc.toString()).toBe('');
-    expect(props.value).toBe('');
     expect(refused).toEqual([13]);
   });
 
