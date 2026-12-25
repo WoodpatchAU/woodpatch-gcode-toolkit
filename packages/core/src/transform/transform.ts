@@ -64,7 +64,7 @@ export function transform(
         : op.op === 'feed'
           ? overrideFeed(current, op.percent, op.only, op.lines, dialect)
           : op.op === 'spindle'
-            ? overrideSpindle(current, op.percent, op.lines)
+            ? overrideSpindle(current, op.percent, op.lines, dialect)
             : op.op === 'arcs'
               ? arcsToLines(current, op, dialect)
               : applyOne(current, op, dialect);
