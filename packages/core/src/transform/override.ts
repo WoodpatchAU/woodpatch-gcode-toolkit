@@ -65,6 +65,51 @@ function outOfRange(program: Program, letter: string, k: number, errors: Diagnos
       }
 }
 
+/**
+ * Codes whose feed is tied to the spindle speed: tapping (G84, G74, Fanuc's G84.2/G84.3,
+ * LinuxCNC's rigid G33.1) and threading (G33, G76). There F is the pitch times S, so
+ * scaling either alone changes the pitch: the tap strips the thread or breaks. A
+ * controller holds its override knobs at 100% through them, for that reason.
+ */
+const SYNCHRONISED_G = new Set([33, 33.1, 74, 76, 84, 84.2, 84.3]);
+
+/** Refuses an override of `what` in a program with synchronised motion, naming its first line. */
+function synchronised(
+  program: Program,
+  what: 'feed' | 'spindle speed',
+  errors: Diagnostic[],
+): void {
+  for (const line of program.lines)
+    for (const t of line.tokens)
+      if (
+        t.kind === 'word' &&
+        t.letter === 'G' &&
+        t.value?.kind === 'number' &&
+        SYNCHRONISED_G.has(t.value.value)
+      ) {
+        errors.push({
+          severity: 'error',
+          code: 'TRANSFORM_SYNCHRONISED',
+          message: `G${t.value.value} ${t.value.value === 33 || t.value.value === 76 ? 'cuts a thread' : 'taps a hole'}: its feed is the pitch times the spindle speed, so changing the ${what} alone changes the pitch, and the tap or thread is ruined. A controller holds its override at 100% there too. Refusing`,
+          line: line.lineNo,
+        });
+        return;
+      }
+}
+
+/**
+ * A scaled feed, written with the source word's decimals where they are close enough,
+ * and more where they aren't: within 0.01% (the units conversion's rule), so F0.4 at 10%
+ * is F0.04, not F0.0. Null if six decimals still can't hold it.
+ */
+function formatFeed(value: number, source: string, minDecimals: number): string | null {
+  for (let d = minDecimals; d <= 6; d++) {
+    const text = formatLike(value, source, d);
+    if (Math.abs(Number(text) - value) <= 1e-4 * Math.abs(value)) return text;
+  }
+  return null;
+}
+
 const inRange = (n: number, r: LineRange | undefined) => !r || (n >= r.from && n <= r.to);
 const hasFlow = (program: Program) =>
   program.lines.some((l) =>
@@ -138,6 +183,7 @@ export function overrideFeed(
     }
 
   outOfRange(program, 'F', k, errors);
+  synchronised(program, 'feed', errors);
   if (errors.length) return { ok: false, program, diagnostics: errors };
   let inch = false;
   let original: number | null = null; // the program's F, in its own terms
@@ -145,6 +191,13 @@ export function overrideFeed(
   let changed = 0;
   let unset = false;
   const out: Line[] = [];
+  const tooSmall = (n: number, v: number) =>
+    errors.push({
+      severity: 'error',
+      code: 'TRANSFORM_FEED_PRECISION',
+      message: `F would be ${v}, which six decimals can't write within 0.01%. Refusing`,
+      line: n,
+    });
   for (const line of program.lines) {
     const n = line.lineNo;
     const words = line.tokens.filter((t): t is WordToken => t.kind === 'word');
@@ -179,7 +232,12 @@ export function overrideFeed(
       // next ones by default) should have.
       const value = selective && !feeds ? original : want;
       const src = line.text.slice(F.value.span.start, F.value.span.end);
-      const text = formatLike(value as number, src, minDecimals);
+      const text = formatFeed(value as number, src, minDecimals);
+      if (text === null) {
+        tooSmall(n, value as number);
+        out.push(line);
+        continue;
+      }
       if (text !== src) edits.push({ span: F.value.span, text });
       written = Number(text);
     } else if (
@@ -191,7 +249,12 @@ export function overrideFeed(
     ) {
       // No F here, but the controller's F is wrong for this line: say it explicitly.
       const last = words[words.length - 1] as WordToken;
-      const text = formatLike(want, String(original), minDecimals);
+      const text = formatFeed(want, String(original), minDecimals);
+      if (text === null) {
+        tooSmall(n, want);
+        out.push(line);
+        continue;
+      }
       edits.push({ span: { start: last.span.end, end: last.span.end }, text: ` F${text}` });
       written = Number(text);
     }
@@ -229,6 +292,7 @@ export function overrideSpindle(
   const k = percent / 100;
   const errors: Diagnostic[] = [];
   outOfRange(program, 'S', k, errors);
+  synchronised(program, 'spindle speed', errors);
   if (errors.length) return { ok: false, program, diagnostics: errors };
   let changed = 0;
   const out: Line[] = [];

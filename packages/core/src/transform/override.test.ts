@@ -130,3 +130,84 @@ describe('override ops are validated', () => {
     }
   });
 });
+
+describe('synchronised motion: tapping and threading', () => {
+  // F is the pitch times S there, so scaling one alone changes the pitch.
+  const TAP = 'G21 G90 G17\nM3 S500\nG0 X0 Y0 Z5\nG84 X10 Y10 Z-10 R2 F625\nG80\nM2\n';
+
+  it('refuses a feed override in a program that taps, naming the line', () => {
+    for (const op of [
+      { op: 'feed', percent: 50 },
+      { op: 'feed', percent: 50, only: 'cut' },
+      { op: 'feed', percent: 50, lines: { from: 2, to: 2 } },
+    ] as TransformOp[]) {
+      const r = o(TAP, op);
+      expect(r.ok).toBe(false);
+      expect(r.text).toBe(TAP);
+      const e = r.diagnostics.find((d) => d.severity === 'error');
+      expect(e?.code).toBe('TRANSFORM_SYNCHRONISED');
+      expect(e?.line).toBe(4);
+      expect(e?.message).toContain('G84 taps a hole');
+    }
+  });
+
+  it('refuses a spindle override there too', () => {
+    const r = o(TAP, { op: 'spindle', percent: 50 });
+    expect(r.ok).toBe(false);
+    expect(codes(r)).toContain('TRANSFORM_SYNCHRONISED');
+  });
+
+  it('refuses threading (G33, G76) and the rigid-tap codes', () => {
+    for (const g of [
+      'G33 Z-10 K1.5',
+      'G33.1 Z-10 K1.25',
+      'G76 P1.5 Z-10 I-0.5 J0.2 K0.9',
+      'G74 X0 Y0 Z-5 R2 F500',
+    ]) {
+      const r = o(`G21 G90\nM3 S400\nG0 X0 Y0 Z2\n${g}\nM2\n`, { op: 'feed', percent: 80 });
+      expect(r.ok, g).toBe(false);
+      expect(r.diagnostics.find((d) => d.severity === 'error')?.message).toMatch(
+        /cuts a thread|taps a hole/,
+      );
+    }
+  });
+
+  it('still overrides a program that only drills', () => {
+    const r = o('G21 G90\nM3 S500\nG0 X0 Y0 Z5\nG81 X10 Y10 Z-10 R2 F600\nG80\nM2\n', {
+      op: 'feed',
+      percent: 50,
+    });
+    expect(r.ok).toBe(true);
+    expect(r.text).toContain('F300');
+  });
+});
+
+describe('small feeds', () => {
+  it('writes more decimals where the source has too few, within 0.01%', () => {
+    expect(o('G21 G90\nG1 X1 F0.4\nM2\n', { op: 'feed', percent: 10 }).text).toBe(
+      'G21 G90\nG1 X1 F0.04\nM2\n',
+    );
+    expect(o('G21 G90\nG1 X1 F0.1\nM2\n', { op: 'feed', percent: 50 }).text).toBe(
+      'G21 G90\nG1 X1 F0.05\nM2\n',
+    );
+    // In inches too, and in feed per revolution, where small numbers are the rule.
+    expect(o('G20 G90 G95\nG1 X1 F0.002\nM2\n', { op: 'feed', percent: 33 }).text).toBe(
+      'G20 G90 G95\nG1 X1 F0.00066\nM2\n',
+    );
+    // Still the source's decimals where they hold it.
+    expect(o('G21 G90\nG1 X1 F800\nM2\n', { op: 'feed', percent: 90 }).text).toBe(
+      'G21 G90\nG1 X1 F720\nM2\n',
+    );
+  });
+
+  it('writes an inserted F the same way', () => {
+    const r = o('G21 G90\nG1 Z-1 F0.4\nG1 X10\nM2\n', { op: 'feed', percent: 10, only: 'cut' });
+    expect(r.text).toBe('G21 G90\nG1 Z-1 F0.4\nG1 X10 F0.04\nM2\n');
+  });
+
+  it('refuses a feed six decimals cannot hold within 0.01%', () => {
+    const r = o('G21 G90\nG1 X1 F0.00001\nM2\n', { op: 'feed', percent: 1 });
+    expect(r.ok).toBe(false);
+    expect(codes(r)).toContain('TRANSFORM_FEED_PRECISION');
+  });
+});
