@@ -419,3 +419,25 @@ describe('lines a Masso M66 may skip', () => {
     );
   });
 });
+
+describe('a modal arc the preview did not run, after a converted one', () => {
+  // The second arc's radii differ (3 at the start, 7 at the end), so the preview refuses
+  // it; a controller with a looser tolerance may run it.
+  const SRC = 'G21 G90 G17\nG0 X0 Y0\nG2 X10 Y0 I5 J0 F100\nX20 Y0 I3 J0\nM2\n';
+
+  it("writes the text's G2/G3 on it, so it stays an arc and doesn't cut straight", () => {
+    const r = transformText(SRC, [{ op: 'arcs', tolerance: 0.5 }], { dialect: GENERIC });
+    expect(r.ok).toBe(true);
+    expect(r.text.split('\n')[r.text.split('\n').length - 3]).toBe('G2 X20 Y0 I3 J0');
+  });
+
+  it('refuses where control flow hides which G2/G3 is in force', () => {
+    const flow =
+      'G21 G90 G17\nG0 X0 Y0\no100 sub\nG2 X10 Y0 I5 J0 F100\nX20 Y0 I3 J0\no100 endsub\no100 call\nM2\n';
+    const r = transformText(flow, [{ op: 'arcs', tolerance: 0.5 }], { dialect: GENERIC });
+    expect(r.ok).toBe(false);
+    expect(r.diagnostics.find((d) => d.severity === 'error')?.message).toContain(
+      'Write G2 or G3 on it',
+    );
+  });
+});
