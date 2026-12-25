@@ -37,10 +37,12 @@ package/dist/syntax/program.d.ts
 package/dist/syntax/tokenize.d.ts
 package/dist/syntax/types.d.ts
 package/dist/transform/arcs.d.ts
+package/dist/transform/check.d.ts
 package/dist/transform/format.d.ts
 package/dist/transform/index.d.ts
 package/dist/transform/map.d.ts
 package/dist/transform/override.d.ts
+package/dist/transform/skips.d.ts
 package/dist/transform/transform.d.ts
 package/dist/transform/units.d.ts
 package/package.json
