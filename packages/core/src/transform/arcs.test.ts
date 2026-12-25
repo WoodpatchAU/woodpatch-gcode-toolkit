@@ -381,3 +381,41 @@ describe('the chord tolerance', () => {
     ).toBe(true);
   });
 });
+
+describe('lines a Masso M66 may skip', () => {
+  const ARC = 'G21 G90 G17\nG0 X0 Y0\nM66 P0 L3 Q5 S1\nG2 X10 Y0 I5 J0 F100\nG1 X20\nM2\n';
+
+  it('refuses an arc in the lines an M66 skips: S counts lines, and chords add some', () => {
+    const r = transformText(ARC, [{ op: 'arcs', tolerance: 0.5 }], { dialect: MASSO_G3 });
+    expect(r.ok).toBe(false);
+    expect(r.text).toBe(ARC);
+    const e = r.diagnostics.find((d) => d.severity === 'error');
+    expect(e?.line).toBe(4);
+    expect(e?.message).toContain('M66 at line 3 skips this line');
+  });
+
+  it('converts an arc after the skipped lines, and one left out by the line range', () => {
+    const after = 'G21 G90 G17\nG0 X0 Y0\nM66 P0 L3 Q5 S1\nG4 P1\nG2 X10 Y0 I5 J0 F100\nM2\n';
+    expect(transformText(after, [{ op: 'arcs', tolerance: 0.5 }], { dialect: MASSO_G3 }).ok).toBe(
+      true,
+    );
+    const r = transformText(
+      ARC.replace('G1 X20', 'G2 X30 Y0 I10 J0'),
+      [{ op: 'arcs', tolerance: 0.5, lines: { from: 5, to: 5 } }],
+      {
+        dialect: MASSO_G3,
+      },
+    );
+    expect(r.ok).toBe(true);
+  });
+
+  it('refuses an arc after an M66 whose S is no count of lines', () => {
+    const r = transformText(ARC.replace('S1', 'S1.5'), [{ op: 'arcs', tolerance: 0.5 }], {
+      dialect: MASSO_G3,
+    });
+    expect(r.ok).toBe(false);
+    expect(r.diagnostics.find((d) => d.severity === 'error')?.message).toContain(
+      'skips is unclear, and this arc',
+    );
+  });
+});

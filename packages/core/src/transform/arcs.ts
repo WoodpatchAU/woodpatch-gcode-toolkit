@@ -10,6 +10,7 @@ import { editLine, parse, type LineEdit } from '../syntax/program.js';
 import type { Diagnostic, Line, Program, WordToken } from '../syntax/types.js';
 import { formatLike, MAX_WRITTEN, writable } from './format.js';
 import type { LineRange } from './map.js';
+import { skipsOf } from './skips.js';
 
 /**
  * Arc to line conversion (parcel 4d, ADR-0037): every G2/G3 arc becomes a run of G1
@@ -192,12 +193,14 @@ export function arcsToLines(
   // Whether the motion mode in force (in text order) was set by a converted arc, which
   // now leaves G1 behind: a following arc line that relies on G2/G3 being modal must say so.
   let modalFromConverted = false;
+  /** Lines a Masso M66 may skip: their count must not change (see below). */
+  const skips = skipsOf(program, dialect);
   let converted = 0;
   let written = 0;
   const out: string[] = [];
   const skipped: number[] = [];
 
-  for (const line of program.lines) {
+  for (const [index, line] of program.lines.entries()) {
     const n = line.lineNo;
     const words = line.tokens.filter((t): t is WordToken => t.kind === 'word');
     let ownMotion: number | null = null;
@@ -229,6 +232,23 @@ export function arcsToLines(
 
     // ── Refusals for this line ──
     const before = errors.length;
+    // A Masso M66 skips its next S lines when its input condition is met. Chords add
+    // lines, so S would then skip some chords and run the rest: refused.
+    const by = skips.skippedBy[index] ?? -1;
+    if (by >= 0)
+      error(
+        n,
+        'TRANSFORM_CONTROL_FLOW',
+        `M66 at line ${(program.lines[by] as Line).lineNo} skips this line when its input condition is met, counting lines. As chords this arc would be several lines, and the M66 would skip only the first of them. Leave this arc out (limit the lines converted), or move it out of the lines the M66 skips`,
+      );
+    // An M66 whose S isn't a count of lines may skip any line after it.
+    const unclear = skips.unclear.find((u) => u.index < index);
+    if (unclear)
+      error(
+        n,
+        'TRANSFORM_CONTROL_FLOW',
+        `${unclear.message.replace(/\. Refusing$/, '')}, and this arc after it would become several lines. Refusing`,
+      );
     for (const t of line.tokens) {
       if (t.kind === 'assignment' || t.kind === 'argument')
         error(
