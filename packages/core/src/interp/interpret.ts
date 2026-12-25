@@ -2340,6 +2340,7 @@ class Interpreter {
       this.toolFrameOf.set(id, this.workFrameOf(this.offsetIds[i] as number));
     else if (cause === 'apply') this.toolFrameOf.set(id, this.workBase[i] as number);
     this.offsetIds[i] = id;
+    this.frameCache = null; // `atWork` compares point and offset ids
   }
 
   /** The work frame a frame id is in: itself, unless a tool length change made it. */
@@ -2473,6 +2474,11 @@ class Interpreter {
       },
       ...(this.cutterComp !== 'off' ? { compensated: this.plane } : {}),
     };
+    // Axes at a work position: unpinned, and carrying the shift the offsets in force carry.
+    const atWork = AXES.filter(
+      (a) => !this.isPinned(a) && this.pointIds[AXIS_INDEX[a]] === this.offsetIds[AXIS_INDEX[a]],
+    );
+    if (atWork.length > 0) (frame as { atWork?: readonly Axis[] }).atWork = atWork;
     this.frameCache = frame;
     return frame;
   }
