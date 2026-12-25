@@ -4267,3 +4267,32 @@ the estimate hangs on where G54's X and Y zero is.
 program's numbers put the start. Where the machine really stands when the job starts
 (at home, at the parking position, or where the last job ended) is a separate
 question.
+
+## ADR-0057: Transforms: units nobody stated, line checksums, and feed ranges
+
+**Status:** Accepted, 2026-12-26.
+
+**Context.** Three things a transform depends on but the program may not say outright:
+the units of a program that moves before any G20/G21, the `*nn` checksum a line may
+carry, and which lines run when a Masso `M66 … S<n>` may skip some.
+
+**Decision.**
+
+- **Units nobody stated.** Move, rotate, mirror and scale take an optional `assume`
+  ('mm' or 'inch', default mm), as the units conversion and arcs-to-lines already do:
+  the units of a program that moves before it states them. Only a length in the op
+  depends on it (a translation, or a point other than the origin), and then a warning,
+  `TRANSFORM_UNITS_ASSUMED`, says which units were assumed. A rotation, mirror or scale
+  about the origin is the same in either, so it has no warning. The run check reads both
+  programs in the same assumed units.
+- **Line checksums.** `editLine`, the one primitive every transform edits through,
+  recomputes a `*nn` checksum that was right before the edit: the exclusive-or of the
+  line's UTF-8 bytes before the `*` (RepRap, Marlin). A checksum that was already wrong
+  is left as it was, since the controller rejects that line either way and the transform
+  shouldn't make it acceptable. Arcs-to-lines keeps the N word and checksum on the
+  first chord; the chords after it have neither, which such controllers accept.
+- **Feed overrides on a range, or on plunges or cuts only,** use the shared list of
+  lines that may not run (`transform/skips.ts`), as the spindle override does: a line a
+  Masso M66 may skip, or a `/` line where block delete is a switch, that feeds or sets
+  the feed is refused, and so is an M66 whose S isn't a count of lines. A plain override
+  of every feed scales each F wherever it runs, so it isn't affected.
