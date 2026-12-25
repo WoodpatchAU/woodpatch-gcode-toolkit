@@ -2621,7 +2621,10 @@ user-defined controller (custom dialects) comes later, as an additive field.
     on M3/M4 and on M5.
   - `overheads` O, each field O, default 0: `toolChangeSeconds` (per tool change),
     `programStartSeconds` (once per program), `pauseSeconds` (per M0/M1: an assumed
-    operator response).
+    operator response). (Amended by ADR-0056: one left out is reported as unset, and
+    never priced automatically.)
+  - `positions` O, revision 3 (ADR-0056): `home`, `park` and `assumedWorkOffset`, each
+    O, each a point with `X`, `Y` and `Z` O (machine coordinates, mm).
   - `calibration` R, below.
 - **Every physical value carries its provenance.** `P` is an object with exactly two
   fields: `value`, a number, and `source`, one of `"seed"`, `"manual"`, `"measured"`
@@ -4197,3 +4200,47 @@ typecheck` checked the same program again (`tsc --noEmit -p tsconfig.json`) befo
 so a build-info file would have to be cached between runs to help, and a cached
 compiler state is one more thing that can be stale. Not running a check twice gets most
 of the saving with nothing to cache.
+
+## ADR-0056: An estimate doesn't time a move it can't place
+
+**Status:** Accepted, 2026-12-26. The server isn't deployed yet, so no quote changes.
+
+**Context.** Some moves sit in frames whose relation the toolkit doesn't know. A G53
+move goes to a machine position, while the moves around it are at work positions, so
+the distance between them depends on the operator's work offset. A Masso G28 goes to the
+machine's home, and a G30 to its parking position; neither is in the program. The
+machine record also lets overheads be left out. This decision says how an estimate
+treats all of these.
+
+**Decision.**
+
+- **The estimator compares each move's ends in the frames the interpreter stamps.** A
+  new `TravelFrame.atWork` lists the axes whose end is at a work position. A move is
+  timed as written where both ends are pinned, or both are in the same work frame
+  (`TravelFrame.work`, which sees through tool length changes), or it starts from the
+  start position (as before). Otherwise its length depends on an offset nobody gave,
+  and it's an unknown, `POSITION_UNKNOWN`, so `totalMs` is null. A G30 to an unknown
+  parking position (`SEMANTIC_PARK_UNKNOWN`) is one too.
+- **An assumed work offset, if the record gives one, stands in.**
+  `positions.assumedWorkOffset` (machine mm, the work offset and tool length together)
+  places a work position at `to - offset + assumed`, and a pinned one where it is. The
+  move is then timed (lines only: an arc across frames stays unknown). The result says
+  so as a field, `workOffsetAssumed`, and in a note naming the axes and values.
+- **The record's home and parking positions** (`positions.home`, `positions.park`) go
+  to the interpreter. They make G28 and G30 moves pinned, the same as the travel check.
+- **Unset overheads are reported.** The response's `overheadsUnset` lists the ones the
+  record left out, and is always present (empty when all are set), so an older server
+  that lacks the field can't look complete. Each one gets a note.
+- **Pricing rule (the server's README):** price automatically only from `totalMs`, when
+  `complete` and `calibrated` are true and `overheadsUnset` is empty. Show the notes and
+  `workOffsetAssumed` wherever the time is shown.
+
+**Consequences.** A program with none of G28, G30 or G53 estimates as before, to the
+millisecond (tested, with and without positions in the record). A job with a G53
+retract has no total until the machine's record carries an assumed work offset, read at
+the machine with its home and parking positions.
+
+**Not done.** The first move from the start position is still timed from where the
+program's numbers put the start. Where the machine really stands when the job starts
+(at home, at the parking position, or where the last job ended) is a separate
+question.
