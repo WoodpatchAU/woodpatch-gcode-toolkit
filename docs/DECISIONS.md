@@ -1642,6 +1642,31 @@ and a scale of 1e20 wrote 21-digit numbers, both with ok=true. Now:
 A fast-check property over huge scales, moves and rotation centres checks that every
 result either refuses or writes only plain numbers in range.
 
+**Amended 2026-12-26 (a second review): lines that may not run, offset changes, and a
+check of every result.** The walk above reads the text in order. Three things it didn't
+model, so a transform could come back ok with a wrong program:
+
+- **Lines that may not run.** A mode set on a `/` line (where block delete is a switch)
+  or in the lines a Masso `M66 … S<n>` skips is in force afterwards only if that line
+  ran. One module (`transform/skips.ts`) names those lines for every transform. A mode
+  word in a Masso M66 skip range is refused.
+- **Work offset and tool length changes.** After G54–G59.3, or G43/G49 for Z, an axis a
+  move doesn't name keeps its machine position, so its coordinate in the new offset
+  isn't known. Where the op reshapes that axis (rotate, mirror, scale), the first move
+  after the change must name it in G90, or the transform is refused, naming the code,
+  its line and the axes. A translation isn't affected: it moves every offset alike.
+- **Every result is run** (`transform/check.ts`). The original and the result go
+  through the interpreter, with block delete off and, where `/` is a switch, on, and
+  every move of the result must land where the original's, mapped, lands. Every move,
+  not only the last point, since two errors can cancel by the end. Otherwise the
+  transform is refused. It's a belt, not the rule: the walk refuses what it knows to be
+  wrong, with reasons a machinist can act on, and this catches what the walk missed.
+  It can't see an M66 skip or the work offsets' values (the preview runs with them
+  zero), which is why the two points above are refusals in the walk.
+
+The other transforms carry the same rules where they track modes: arcs-to-lines
+(ADR-0037) and the overrides.
+
 ## ADR-0034: Units conversion, and the units preference
 
 **Status:** Accepted, 2026-09-28. Parcel 4b. Operator decisions of 2026-09-28.
