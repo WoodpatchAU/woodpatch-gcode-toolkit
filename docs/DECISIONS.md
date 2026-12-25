@@ -4215,15 +4215,19 @@ treats all of these.
 **Decision.**
 
 - **The estimator compares each move's ends in the frames the interpreter stamps.** A
-  new `TravelFrame.atWork` lists the axes whose end is at a work position. A move is
-  timed as written where both ends are pinned, or both are in the same work frame
-  (`TravelFrame.work`, which sees through tool length changes), or it starts from the
-  start position (as before). Otherwise its length depends on an offset nobody gave,
-  and it's an unknown, `POSITION_UNKNOWN`, so `totalMs` is null. A G30 to an unknown
-  parking position (`SEMANTIC_PARK_UNKNOWN`) is one too.
+  new `TravelFrame.atWork` lists the axes whose end is at a work position: reached by a
+  work move, not the start position and not a place the interpreter lost track of (a
+  home nobody gave). A move is timed as written where both ends are pinned, or both are
+  work positions, or it starts from the start position (as before). Two work positions
+  in different frames (a coordinate system change, G10 or G92 between them) are timed
+  with the program's own offsets, as before. Otherwise, between a work position and a
+  machine one, or to or from a lost one, the length depends on an offset nobody gave:
+  `POSITION_UNKNOWN`, and `totalMs` is null. A G30 to an unknown parking position
+  (`SEMANTIC_PARK_UNKNOWN`) is one too.
 - **An assumed work offset, if the record gives one, stands in.**
   `positions.assumedWorkOffset` (machine mm, the work offset and tool length together)
-  places a work position at `to - offset + assumed`, and a pinned one where it is. The
+  places a work position at `to - offset + assumed` (the offset in force when the axis
+  got there), and a pinned one where it is. The
   move is then timed (lines only: an arc across frames stays unknown). The result says
   so as a field, `workOffsetAssumed`, and in a note naming the axes and values.
 - **The record's home and parking positions** (`positions.home`, `positions.park`) go
@@ -4239,6 +4243,12 @@ treats all of these.
 millisecond (tested, with and without positions in the record). A job with a G53
 retract has no total until the machine's record carries an assumed work offset, read at
 the machine with its home and parking positions.
+
+**The calibration tools** read their programs with no G92 and no tool length offset at
+the start (`workOffsets: {}`, `toolLengthOffsetAtStart: 'off'`). A planes program sets
+G54.1 P100 in machine terms and stops at M0 until the operator reads work Z0 at machine
+Z = the safe height, which checks the whole Z offset, so its Z moves are machine
+positions and its estimate stays complete.
 
 **Not done.** The first move from the start position is still timed from where the
 program's numbers put the start. Where the machine really stands when the job starts
