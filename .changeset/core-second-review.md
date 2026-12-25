@@ -8,8 +8,8 @@ these fixes reached `main` on 26 December 2026, and it now runs the fixed code.
 
 Up to then, a transform could come back ok with a program that cuts in the wrong place.
 If you transformed a program with the playground or the library before that date and
-haven't run it yet, transform the original again: you'll get either the right program
-or a refusal that says why.
+haven't run it yet, transform the original again with this version, and check the
+result in the preview before cutting.
 
 - **Move, rotate, mirror and scale** ignored lines a controller may skip (a `/` line
   where block delete is a switch, or the lines a Masso `M66 … S<n>` skips). A mode word
