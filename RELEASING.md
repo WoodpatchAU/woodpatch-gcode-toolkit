@@ -8,6 +8,17 @@ SPDX-License-Identifier: MIT
 `@woodpatch/gcode-core`, `-viewer`, `-editor` and `-svelte` release together, at one
 version, from `main`, by hand. The reasons are in ADR-0051 (`docs/DECISIONS.md`).
 
+## Who can publish
+
+- **Only the release workflow publishes**, through npm's trusted publishing, with
+  provenance. No long-lived npm token exists anywhere: on no machine and in no secret.
+  The one exception is the bootstrap below: a one-day token, deleted after its one run.
+- **The `woodpatch` organisation on npm requires two-factor sign-in** for every member,
+  and the operator is its only owner.
+- **The first publish of each package name is the operator's own yes, for that name.** A
+  name on npm can't really be taken back, so a release that would publish a new name
+  waits for it, even when the run is otherwise routine.
+
 ## Once: the GitHub environment
 
 Settings › Environments › `npm-release`:

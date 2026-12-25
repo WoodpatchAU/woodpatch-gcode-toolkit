@@ -173,6 +173,20 @@ describe('the planes safety check refuses', () => {
       assert.notDeepEqual(checkPlanesProgram(s, { plane: 'ZX' }, broken).problems, []);
     }
   });
+  it('X or Y in machine terms, before the check or in the epilogue', () => {
+    const text = withBody('ZX', ok);
+    for (const broken of [
+      text.replace('G0 X0 Y0\n', 'G53 G0 X0 Y0\n'),
+      text.replace('G0 X10 Y10\n', 'G53 G0 X10 Y10\n'),
+    ]) {
+      assert.notEqual(broken, text);
+      const got = checkPlanesProgram(s, { plane: 'ZX' }, broken).problems;
+      assert.ok(
+        got.some((m) => m.includes('X or Y moves to a machine position')),
+        got.join('; '),
+      );
+    }
+  });
   it('an epilogue that leaves the plane or the offset set', () => {
     const text = withBody('ZX', ok).replace('G17 G54\n', 'G54\n');
     assert.notDeepEqual(checkPlanesProgram(s, { plane: 'ZX' }, text).problems, []);
