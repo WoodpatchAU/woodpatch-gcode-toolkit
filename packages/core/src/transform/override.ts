@@ -97,6 +97,19 @@ function synchronised(
       }
 }
 
+/**
+ * A scaled feed, written with the source word's decimals where they are close enough,
+ * and more where they aren't: within 0.01% (the units conversion's rule), so F0.4 at 10%
+ * is F0.04, not F0.0. Null if six decimals still can't hold it.
+ */
+function formatFeed(value: number, source: string, minDecimals: number): string | null {
+  for (let d = minDecimals; d <= 6; d++) {
+    const text = formatLike(value, source, d);
+    if (Math.abs(Number(text) - value) <= 1e-4 * Math.abs(value)) return text;
+  }
+  return null;
+}
+
 const inRange = (n: number, r: LineRange | undefined) => !r || (n >= r.from && n <= r.to);
 const hasFlow = (program: Program) =>
   program.lines.some((l) =>
@@ -178,6 +191,13 @@ export function overrideFeed(
   let changed = 0;
   let unset = false;
   const out: Line[] = [];
+  const tooSmall = (n: number, v: number) =>
+    errors.push({
+      severity: 'error',
+      code: 'TRANSFORM_FEED_PRECISION',
+      message: `F would be ${v}, which six decimals can't write within 0.01%. Refusing`,
+      line: n,
+    });
   for (const line of program.lines) {
     const n = line.lineNo;
     const words = line.tokens.filter((t): t is WordToken => t.kind === 'word');
@@ -212,7 +232,12 @@ export function overrideFeed(
       // next ones by default) should have.
       const value = selective && !feeds ? original : want;
       const src = line.text.slice(F.value.span.start, F.value.span.end);
-      const text = formatLike(value as number, src, minDecimals);
+      const text = formatFeed(value as number, src, minDecimals);
+      if (text === null) {
+        tooSmall(n, value as number);
+        out.push(line);
+        continue;
+      }
       if (text !== src) edits.push({ span: F.value.span, text });
       written = Number(text);
     } else if (
@@ -224,7 +249,12 @@ export function overrideFeed(
     ) {
       // No F here, but the controller's F is wrong for this line: say it explicitly.
       const last = words[words.length - 1] as WordToken;
-      const text = formatLike(want, String(original), minDecimals);
+      const text = formatFeed(want, String(original), minDecimals);
+      if (text === null) {
+        tooSmall(n, want);
+        out.push(line);
+        continue;
+      }
       edits.push({ span: { start: last.span.end, end: last.span.end }, text: ` F${text}` });
       written = Number(text);
     }

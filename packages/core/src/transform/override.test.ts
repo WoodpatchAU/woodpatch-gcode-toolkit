@@ -181,3 +181,33 @@ describe('synchronised motion: tapping and threading', () => {
     expect(r.text).toContain('F300');
   });
 });
+
+describe('small feeds', () => {
+  it('writes more decimals where the source has too few, within 0.01%', () => {
+    expect(o('G21 G90\nG1 X1 F0.4\nM2\n', { op: 'feed', percent: 10 }).text).toBe(
+      'G21 G90\nG1 X1 F0.04\nM2\n',
+    );
+    expect(o('G21 G90\nG1 X1 F0.1\nM2\n', { op: 'feed', percent: 50 }).text).toBe(
+      'G21 G90\nG1 X1 F0.05\nM2\n',
+    );
+    // In inches too, and in feed per revolution, where small numbers are the rule.
+    expect(o('G20 G90 G95\nG1 X1 F0.002\nM2\n', { op: 'feed', percent: 33 }).text).toBe(
+      'G20 G90 G95\nG1 X1 F0.00066\nM2\n',
+    );
+    // Still the source's decimals where they hold it.
+    expect(o('G21 G90\nG1 X1 F800\nM2\n', { op: 'feed', percent: 90 }).text).toBe(
+      'G21 G90\nG1 X1 F720\nM2\n',
+    );
+  });
+
+  it('writes an inserted F the same way', () => {
+    const r = o('G21 G90\nG1 Z-1 F0.4\nG1 X10\nM2\n', { op: 'feed', percent: 10, only: 'cut' });
+    expect(r.text).toBe('G21 G90\nG1 Z-1 F0.4\nG1 X10 F0.04\nM2\n');
+  });
+
+  it('refuses a feed six decimals cannot hold within 0.01%', () => {
+    const r = o('G21 G90\nG1 X1 F0.00001\nM2\n', { op: 'feed', percent: 1 });
+    expect(r.ok).toBe(false);
+    expect(codes(r)).toContain('TRANSFORM_FEED_PRECISION');
+  });
+});
