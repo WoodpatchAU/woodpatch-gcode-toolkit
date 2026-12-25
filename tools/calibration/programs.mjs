@@ -43,7 +43,7 @@ const server = await import(join(REPO, 'packages/server/dist/index.js'));
  * generator-version.test.mjs holds a version-to-output hash table that fails both ways:
  * output changed with the version unchanged, or the version bumped with no change.
  */
-export const GENERATOR_VERSION = 2;
+export const GENERATOR_VERSION = 3;
 /** What the fit tool reads, beside the programs. Its name is in the CI guard. */
 export const RUNS_FILE = 'calibration-runs.json';
 /**
@@ -56,6 +56,21 @@ export const MIN_ENVELOPE = 220;
 export const MIN_TARGET_SECONDS = 120;
 
 export class ProgramsError extends Error {}
+
+/**
+ * Every program's first line, before anything else: the work zero is G54, and the
+ * operator checks the screen says so before setting it. A zero set while another offset
+ * is active lands there, and the program, which selects G54, then runs somewhere else.
+ */
+export const WORK_ZERO_LINE =
+  '(WORK ZERO IS G54: check that the screen says G54 BEFORE you set the zero)';
+
+/**
+ * The opening code lines, before any motion: millimetres, absolute, the XY plane, feed
+ * per minute; then G54, the operator's offset, with no cutter compensation and no canned
+ * cycle left over from an earlier job (G40, G80). No G49: Masso documents none.
+ */
+export const OPENING = ['G21 G90 G17 G94', 'G54 G40 G80'];
 
 /** The air-cut header every program starts with (reviewer's condition 1, 5c outline). */
 export const SAFETY = [
@@ -305,8 +320,9 @@ function text(s, p, repeats) {
       : `Z stays at Z${num(s.safeZ)} in machine coordinates (G53), never relative to the work.`,
     `Record ${s.record.id} revision ${s.record.revision}, content hash ${s.hash.slice(0, 12)}. Generator v${GENERATOR_VERSION}. Body x${repeats}.`,
   ].map(comment);
+  lines.unshift(WORK_ZERO_LINE);
   // G54: the work offset the checklist has the operator set, selected explicitly.
-  lines.push('G21 G90 G17 G94 G54', 'M5', `G53 G0 Z${num(s.safeZ)}`);
+  lines.push(...OPENING, 'M5', `G53 G0 Z${num(s.safeZ)}`);
   // Every program first goes, at the safe height, to a known place inside the envelope.
   const [sx, sy] = p.start ?? [10, 10];
   lines.push(`G0 X${num(sx)} Y${num(sy)}`);
@@ -353,9 +369,15 @@ export function checkProgram(s, p, gcode) {
   //     dialect, NOT a controller that reads P differently from what the dialect says
   //     (P2000 is 2 s in milliseconds, 33 minutes in seconds). Only the operator can
   //     check that, on the first lap: CALIBRATION.md §2 step 8.
-  // Not G40, G49 or G80: these programs never compensate, never apply a tool length and
-  // never start a canned cycle, and Masso documents no G49. Nothing after M30.
-  const G_OK = new Set([0, 1, 2, 3, 4, 17, 21, 53, 54, 90, 94]);
+  //   - G40 and G80 only in the opening line `G54 G40 G80`, which clears what an earlier
+  //     job may have left: these programs never compensate and never start a canned
+  //     cycle. No G49 (Masso documents none). Nothing after M30.
+  // The zero is G54's and nobody else's: G54 is selected on that line, before anything
+  // moves, and no other offset (G54.1, G55-G59.x, G92, G10) is in the list at all.
+  const G_OK = new Set([0, 1, 2, 3, 4, 17, 21, 40, 53, 54, 80, 90, 94]);
+  if (gcode.split('\n')[0] !== WORK_ZERO_LINE)
+    problems.push("the first line isn't the work-zero line (G54, checked on the screen first)");
+  let opened = false;
   const MAX_DWELL_SECONDS = 60;
   const dwellScale = s.dialect.interpreter.dwellUnits === 'milliseconds' ? 1000 : 1;
   let ended = false;
@@ -395,6 +417,12 @@ export function checkProgram(s, p, gcode) {
         problems.push(`${at}: P${v} dwells over ${MAX_DWELL_SECONDS} s, or under 0`);
       }
     }
+    const plain = words.map((w) => `${w.letter}${num(w.value.value)}`).join(' ');
+    if ((has('G', 40) || has('G', 80) || has('G', 54)) && plain !== OPENING[1])
+      problems.push(`${at}: G54, G40 and G80 belong together on the opening line only`);
+    if (plain === OPENING[1]) opened = true;
+    const moves = [0, 1, 2, 3].some((g) => has('G', g)) || 'XYZIJ'.split('').some((l) => has(l));
+    if (moves && !opened) problems.push(`${at}: a move before G54 is selected`);
     if (has('Z') && !has('G', 53)) problems.push(`${at}: a Z word outside a G53 line`);
     if (has('G', 53) && ['X', 'Y', 'I', 'J'].some((l) => has(l))) {
       problems.push(`${at}: X, Y, I or J on a G53 line (machine XY)`);

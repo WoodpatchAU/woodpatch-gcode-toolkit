@@ -3603,6 +3603,18 @@ safety is tested, not trusted: each rule has a hand-written program that breaks 
 the checker must refuse it. Removing a rule fails a test. A machine's numbers never
 reach this repository.
 
+**Amended 2026-12-26 (generator v3): the work zero is G54's, and the program says so
+first.** Every program's first line is `(WORK ZERO IS G54: check that the screen says
+G54 BEFORE you set the zero)`: a zero set while another offset is on the screen lands in
+that one, and the programs then run under G54 somewhere else. The code opens with
+`G21 G90 G17 G94` and `G54 G40 G80`, so G54 is selected before anything moves, and no
+cutter compensation or canned cycle an earlier job left behind is in force. Not G49:
+the Masso G3 documents none. The checkers that read a program back hold all of it: the
+first line, G54 on that opening line and nowhere else (the planes set's epilogue
+excepted, which goes back to G54), no motion before it, and no other work offset at
+all (G54.1 outside the planes set's own P100, G55–G59.x, G92, G10). Each rule has a
+program that breaks it, which the checker must refuse.
+
 ## ADR-0048: The machine record, revision 2: the rapid model
 
 **Status:** Proposed, 2026-10-26 (parcel 5c-1b). Adds an optional field to ADR-0041's
@@ -4059,7 +4071,8 @@ more slowly than its setting.
 - **M3: feed only.** Under P100 every move is G1, G2 or G3, so the first lap's low feed
   override governs all of them. The only rapid is the final G53 return to the safe
   height.
-- **M4: the state is restored.** Each program opens with `G21 G90 G17 G94 G54` and closes
+- **M4: the state is restored.** Each program opens with `G21 G90 G17 G94`, `G54 G40 G80`
+  (from generator v3; `G21 G90 G17 G94 G54` before) and closes
   with `G53 G0 Z<safe>`, `G17 G54`, so the plane and offset are the operator's again. The
   header says what to run if one is stopped part-way.
 - **What the checker holds**, on the written G-code read back:
