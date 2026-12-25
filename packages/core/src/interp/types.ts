@@ -288,6 +288,11 @@ export interface InterpretLimits {
   readonly maxPecks: number;
 }
 
+/**
+ * The interpreter's limits: counts, not time. Inside them the cost grows linearly with
+ * the blocks run, so a caller running a program from someone it doesn't trust gives it
+ * a worker with a deadline, as the server and the playground do.
+ */
 export const DEFAULT_LIMITS: InterpretLimits = Object.freeze({
   maxLoopIterations: 1_000_000,
   maxBlocks: 20_000_000,
