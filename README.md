@@ -6,7 +6,7 @@ SPDX-License-Identifier: MIT
 # Woodpatch G-code Toolkit
 
 A G-code parser, visualiser and machining-time estimator for CNC routers, written in
-TypeScript. It aims to handle real-world CAM output without silent errors, estimate
+TypeScript. It aims to handle real-world CAM output, estimate
 cut time from calibrated machine parameters, and edit programs (translate, rotate,
 mirror, scale, unit conversion, feed override) while leaving untouched lines
 byte-for-byte identical.
