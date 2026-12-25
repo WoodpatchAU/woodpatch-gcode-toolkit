@@ -2194,7 +2194,9 @@ class Interpreter {
       });
       from = to;
     }
-    this.steps.push(...steps);
+    // One at a time: spread as arguments, a cycle line's steps (a repeat count can make
+    // hundreds of thousands) pass the engine's argument limit, and push throws.
+    for (const st of steps) this.steps.push(st);
     this.position = from;
     // Z is left as its last level was known.
     this.setPinned('Z', lastZ.pinned);

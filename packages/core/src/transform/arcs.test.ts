@@ -210,7 +210,7 @@ describe('arcsToLines', () => {
     refused('G21 G90\nG2 X10 Y0 I5 F300 M30', 'TRANSFORM_ARC_LINE_WORDS', 2);
     refused('G21 G90 G93\nG2 X10 Y0 I5 F2\nM30', 'TRANSFORM_INVERSE_TIME', 2);
     refused('G21 G90\nG41 D1\nG1 X0 Y0 F300\nG2 X10 Y0 I5\nG40\nM30', 'TRANSFORM_CUTTER_COMP', 4);
-    refused('G21 G90\nG2 X20000 Y0 I10000 F300\nM30', 'TRANSFORM_TOO_LARGE', 2, 1e-6);
+    refused('G21 G90\nG2 X0 Y0 I400000 F300\nM30', 'TRANSFORM_TOO_LARGE', 2, 1e-4);
   });
 
   it('reports an arc it never ran, and a program with none', () => {
@@ -225,8 +225,8 @@ describe('arcsToLines', () => {
   it('checks its options', () => {
     const bad = (op: Record<string, unknown>) =>
       transformText('G2 X1 I1', [{ op: 'arcs', ...op } as TransformOp]).diagnostics[0]?.message;
-    expect(bad({ tolerance: 0 })).toContain('positive');
-    expect(bad({ tolerance: '0.01' })).toContain('positive');
+    expect(bad({ tolerance: 0 })).toContain('at least 0.0001');
+    expect(bad({ tolerance: '0.01' })).toContain('at least 0.0001');
     expect(bad({ radius: { min: 5, max: 1 } })).toContain('more than max');
     expect(bad({ radius: { mni: 5 } })).toContain('radius is');
     expect(bad({ lines: { from: 0, to: 1 } })).toContain('lines is');
@@ -334,5 +334,50 @@ describe('arcsToLines', () => {
     expect(r.ok).toBe(false);
     expect(r.text).toBe(src);
     expect(r.diagnostics.map((d) => `${d.code}@${d.line}`)).toContain('TRANSFORM_OUT_OF_RANGE@3');
+  });
+});
+
+describe('an arc that runs many times', () => {
+  it('converts an arc a loop re-runs unchanged, working its chords out once', () => {
+    // 20,000 runs of about 250 chords each would pass the 4,000,000-line budget if
+    // each run were worked out: kept once, it converts.
+    const src =
+      'G21 G90 G17\nG0 X0 Y0\n#1 = 0\no100 while [#1 LT 20000]\nG2 X10 Y0 I5 J0 F300\nG0 X0 Y0\n#1 = [#1 + 1]\no100 endwhile\nM2\n';
+    const r = arcs(src, { tolerance: 0.0001 });
+    expect(r.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
+    expect(r.ok).toBe(true);
+  }, 60_000);
+
+  it('refuses, before doing it, chord work past the budget', () => {
+    // Incremental, so every run is a different arc: each needs its own chords.
+    const src =
+      'G21 G91 G17\n#1 = 0\no100 while [#1 LT 100000]\nG2 X10 Y0 I5 J0 F300\n#1 = [#1 + 1]\no100 endwhile\nM2\n';
+    const r = arcs(src, { tolerance: 0.0001 });
+    expect(r.ok).toBe(false);
+    expect(r.diagnostics[0]?.code).toBe('TRANSFORM_TOO_LARGE');
+    expect(r.diagnostics[0]?.message).toContain('run so many times');
+  }, 60_000);
+});
+
+describe('the chord tolerance', () => {
+  it('refuses a tolerance below 0.1 µm, which once asked toFixed for over 100 places', () => {
+    const r = transformText(
+      'G21 G90\nG0 X0 Y0\nG2 X0.001 Y0 I0.0005 J0 F100\nM2\n',
+      [{ op: 'arcs', tolerance: 1e-120 }],
+      {
+        dialect: GENERIC,
+      },
+    );
+    expect(r.ok).toBe(false);
+    expect(r.diagnostics[0]?.message).toContain('at least 0.0001');
+    expect(
+      transformText(
+        'G21 G90\nG0 X0 Y0\nG2 X10 Y0 I5 J0 F100\nM2\n',
+        [{ op: 'arcs', tolerance: 0.0001 }],
+        {
+          dialect: GENERIC,
+        },
+      ).ok,
+    ).toBe(true);
   });
 });

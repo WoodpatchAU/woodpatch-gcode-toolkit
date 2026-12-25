@@ -54,6 +54,16 @@ are kept exactly as upstream left them.
 | `fixtures/`          | Test corpus and characterisation goldens ([`fixtures/README.md`](fixtures/README.md))                                                                                                                |
 | `docs/`              | [`DECISIONS.md`](docs/DECISIONS.md) (decision records), [`ANALYSIS.md`](docs/ANALYSIS.md) (how upstream behaves), [`legacy-libraries.md`](docs/legacy-libraries.md) (licences of vendored libraries) |
 
+## Large or untrusted programs
+
+`@woodpatch/gcode-core` bounds its work by counts, never by time:
+
+- `interpret()` stops at 2,000,000 steps, 20,000,000 blocks run, 1,000,000 loop iterations, a call depth of 64 and 10,000 pecks per cycle (`DEFAULT_LIMITS`, adjustable with `limits`).
+- Arcs-to-lines stops at 100,000 chords an arc, 2,000,000 lines written and 4,000,000 chords worked out in all.
+- The estimator holds at most about 100,000 segments of a run without a stop.
+
+Inside those limits the cost grows linearly with the blocks run, and nothing stops it after a set time. A program from someone you don't trust should run in a worker with a deadline, as the server (20 s a job) and the playground's transforms (120 s) do.
+
 ## Development
 
 Requires Node 22+ and pnpm 12 (the exact version is pinned in `package.json`).
