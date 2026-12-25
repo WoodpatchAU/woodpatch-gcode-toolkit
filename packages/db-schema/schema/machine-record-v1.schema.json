@@ -27,8 +27,8 @@
     "revision": {
       "type": "integer",
       "minimum": 1,
-      "maximum": 2,
-      "description": "The revision of version 1 the record was written for. This schema describes revisions 1 and 2. A record is validated strictly against its own revision: a field a later revision added is refused in an earlier one."
+      "maximum": 3,
+      "description": "The revision of version 1 the record was written for. This schema describes revisions 1 to 3. A record is validated strictly against its own revision: a field a later revision added is refused in an earlier one."
     },
     "id": {
       "type": "string",
@@ -662,6 +662,155 @@
         }
       }
     },
+    "positions": {
+      "description": "Revision 3. Positions on the machine, in machine coordinates. Absent: not known, so a move to or from one isn't timed.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "home": {
+          "description": "Where G28 goes (Masso machine home), per axis.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [],
+          "properties": {
+            "X": {
+              "description": "X, machine coordinates.",
+              "type": "object",
+              "$ref": "#/$defs/P",
+              "properties": {
+                "value": {
+                  "type": "number",
+                  "minimum": -100000,
+                  "maximum": 100000,
+                  "description": "In mm."
+                }
+              }
+            },
+            "Y": {
+              "description": "Y, machine coordinates.",
+              "type": "object",
+              "$ref": "#/$defs/P",
+              "properties": {
+                "value": {
+                  "type": "number",
+                  "minimum": -100000,
+                  "maximum": 100000,
+                  "description": "In mm."
+                }
+              }
+            },
+            "Z": {
+              "description": "Z, machine coordinates.",
+              "type": "object",
+              "$ref": "#/$defs/P",
+              "properties": {
+                "value": {
+                  "type": "number",
+                  "minimum": -100000,
+                  "maximum": 100000,
+                  "description": "In mm."
+                }
+              }
+            }
+          }
+        },
+        "park": {
+          "description": "Where G30 goes (the Masso parking position), per axis.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [],
+          "properties": {
+            "X": {
+              "description": "X, machine coordinates.",
+              "type": "object",
+              "$ref": "#/$defs/P",
+              "properties": {
+                "value": {
+                  "type": "number",
+                  "minimum": -100000,
+                  "maximum": 100000,
+                  "description": "In mm."
+                }
+              }
+            },
+            "Y": {
+              "description": "Y, machine coordinates.",
+              "type": "object",
+              "$ref": "#/$defs/P",
+              "properties": {
+                "value": {
+                  "type": "number",
+                  "minimum": -100000,
+                  "maximum": 100000,
+                  "description": "In mm."
+                }
+              }
+            },
+            "Z": {
+              "description": "Z, machine coordinates.",
+              "type": "object",
+              "$ref": "#/$defs/P",
+              "properties": {
+                "value": {
+                  "type": "number",
+                  "minimum": -100000,
+                  "maximum": 100000,
+                  "description": "In mm."
+                }
+              }
+            }
+          }
+        },
+        "assumedWorkOffset": {
+          "description": "Where a work position of 0 typically sits: the work offset and tool length together. Used only to time moves between work and machine positions; an estimate that uses it says so.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [],
+          "properties": {
+            "X": {
+              "description": "X, machine coordinates.",
+              "type": "object",
+              "$ref": "#/$defs/P",
+              "properties": {
+                "value": {
+                  "type": "number",
+                  "minimum": -100000,
+                  "maximum": 100000,
+                  "description": "In mm."
+                }
+              }
+            },
+            "Y": {
+              "description": "Y, machine coordinates.",
+              "type": "object",
+              "$ref": "#/$defs/P",
+              "properties": {
+                "value": {
+                  "type": "number",
+                  "minimum": -100000,
+                  "maximum": 100000,
+                  "description": "In mm."
+                }
+              }
+            },
+            "Z": {
+              "description": "Z, machine coordinates.",
+              "type": "object",
+              "$ref": "#/$defs/P",
+              "properties": {
+                "value": {
+                  "type": "number",
+                  "minimum": -100000,
+                  "maximum": 100000,
+                  "description": "In mm."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "calibration": {
       "oneOf": [
         {
@@ -744,6 +893,22 @@
               "required": ["rapidModel"]
             }
           }
+        }
+      }
+    },
+    {
+      "description": "Revisions 1 and 2 have no field revision 3 added.",
+      "if": {
+        "properties": {
+          "revision": {
+            "maximum": 2
+          }
+        },
+        "required": ["revision"]
+      },
+      "then": {
+        "not": {
+          "required": ["positions"]
         }
       }
     }

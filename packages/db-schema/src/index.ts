@@ -36,6 +36,7 @@ export {
   type Calibrated,
   type FieldSet,
   type LinearAxis,
+  type MachinePoint,
   type MachineDialect,
   type MachineProblem,
   type MachineProblemCode,

@@ -19,7 +19,7 @@ import { contentHash } from './jcs.js';
 export const MACHINE_FORMAT = 'woodpatch-gcode-machine';
 export const MACHINE_VERSION = 1;
 /** The newest revision of version 1 this toolkit knows. Older ones are accepted. */
-export const MACHINE_REVISION = 2;
+export const MACHINE_REVISION = 3;
 /** The cap on a record's text, in UTF-8 bytes, checked before it's parsed. */
 export const MAX_RECORD_BYTES = 16_384;
 
@@ -88,6 +88,7 @@ export interface RapidModelField {
  */
 export const SINCE_REVISION: Readonly<Record<string, number>> = {
   'planner.rapidModel': 2,
+  positions: 3,
 };
 
 export interface Calibrated {
@@ -119,7 +120,21 @@ export interface MachineRecord {
   planner: { junctionDeviation: P; blockRate?: P; lookahead?: P; rapidModel?: RapidModelField };
   spindle: { minRpm?: P; maxRpm: P; spinUpSeconds: P; spinDownSeconds: P };
   overheads?: { toolChangeSeconds?: P; programStartSeconds?: P; pauseSeconds?: P };
+  /**
+   * Revision 3. Machine coordinates, mm. `home` and `park`: where the controller's
+   * G28 and G30 go (Masso). `assumedWorkOffset`: where a work position of 0 typically
+   * sits (the work offset and tool length together), for timing moves between work
+   * and machine positions; an estimate that uses it says so.
+   */
+  positions?: { home?: MachinePoint; park?: MachinePoint; assumedWorkOffset?: MachinePoint };
   calibration: { status: 'uncalibrated' } | Calibrated;
+}
+
+/** A point in machine coordinates, mm: the axes given. */
+export interface MachinePoint {
+  X?: P;
+  Y?: P;
+  Z?: P;
 }
 
 export type MachineProblemCode =
@@ -167,7 +182,7 @@ export const MACHINE_FIELDS = {
       'spindle',
       'calibration',
     ],
-    optional: ['rapidRate', 'overheads'],
+    optional: ['rapidRate', 'overheads', 'positions'],
   },
   axes: { required: ['X', 'Y', 'Z'], optional: ['A', 'B', 'C'] },
   linearAxis: { required: ['min', 'max', 'maxVelocity', 'acceleration'], optional: ['jerk'] },
@@ -178,6 +193,8 @@ export const MACHINE_FIELDS = {
     required: [],
     optional: ['toolChangeSeconds', 'programStartSeconds', 'pauseSeconds'],
   },
+  positions: { required: [], optional: ['home', 'park', 'assumedWorkOffset'] },
+  point: { required: [], optional: ['X', 'Y', 'Z'] },
   uncalibrated: { required: ['status'], optional: [] },
   calibrated: {
     required: ['status', 'fittedOn', 'timeFactor', 'accelFactor', 'residuals'],
@@ -483,6 +500,22 @@ export function validateMachine(record: unknown): MachineProblem[] {
     for (const k of MACHINE_FIELDS.overheads.optional) {
       if (Object.hasOwn(overheads, k)) {
         c.p(own(overheads, k), join('overheads', k), { min: 0, max: 86_400, unit: 's' }, sources);
+      }
+    }
+  }
+
+  // Positions (revision 3): machine points, each axis within the travel bound.
+  const positions = own(r, 'positions');
+  if (Object.hasOwn(r, 'positions') && c.object(positions, 'positions', MACHINE_FIELDS.positions)) {
+    for (const k of MACHINE_FIELDS.positions.optional) {
+      if (!Object.hasOwn(positions, k)) continue;
+      const point = own(positions, k);
+      const path = join('positions', k);
+      if (!c.object(point, path, MACHINE_FIELDS.point)) continue;
+      for (const a of MACHINE_FIELDS.point.optional) {
+        if (Object.hasOwn(point, a)) {
+          c.p(own(point, a), join(path, a), { min: -TRAVEL, max: TRAVEL, unit: 'mm' }, sources);
+        }
       }
     }
   }
