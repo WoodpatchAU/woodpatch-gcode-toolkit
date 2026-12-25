@@ -657,3 +657,111 @@ describe('estimateTime: arcs in pieces (ADR-0043)', () => {
     expect(r.complete).toBe(true);
   });
 });
+
+describe('moves between work and machine positions (POSITION_UNKNOWN, assumedWorkOffset)', () => {
+  const masso = { dialect: MASSO_G3 } as const;
+  const reasons = (r: ReturnType<typeof est>) => r.unknowns.map((u) => `${u.reason}@${u.line}`);
+  const Z80 = m({ assumedWorkOffset: { X: -1000, Y: -500, Z: -80 } });
+
+  it('G53: unknown without an assumed work offset; with one, timed as the same moves in work terms', () => {
+    const g53 = [
+      'G21 G90 G17 G54 F2400',
+      'G0 X10 Y10 Z75',
+      'G53 G0 Z-5',
+      'G0 Z5',
+      'G1 Z-2',
+      'G1 X50',
+      'G53 G0 Z-5',
+      'M30',
+    ].join('\n');
+    const bare = est(g53, MACHINE, masso);
+    expect(bare.totalMs).toBeNull();
+    expect(bare.complete).toBe(false);
+    expect(bare.workOffsetAssumed).toBe(false);
+    expect(reasons(bare)).toEqual([
+      'POSITION_UNKNOWN@3',
+      'POSITION_UNKNOWN@4',
+      'POSITION_UNKNOWN@7',
+    ]);
+
+    const assumed = est(g53, Z80, masso);
+    expect(assumed.complete).toBe(true);
+    expect(assumed.workOffsetAssumed).toBe(true);
+    expect(assumed.notes.join('\n')).toContain(
+      '3 move(s) between work and machine positions timed with the work zero assumed at machine Z -80 mm',
+    );
+    // Machine Z-5 is work Z75 when the zero is at machine Z-80.
+    const work = est(g53.replaceAll('G53 G0 Z-5', 'G0 Z75'), MACHINE, masso);
+    expect(work.complete).toBe(true);
+    expect(assumed.totalMs).toBe(work.totalMs);
+  });
+
+  it('G28: unknown without a home; with home and an assumed offset, timed', () => {
+    const g28 = 'G21 G90 G54 F2400\nG0 X10 Y10 Z5\nG1 Z-2\nG0 Z5\nG28\nM30';
+    // Two moves on line 5: Z first, then X and Y together.
+    expect(reasons(est(g28, Z80, masso))).toEqual(['POSITION_UNKNOWN@5', 'POSITION_UNKNOWN@5']);
+    const home = { ...masso, machine: { home: { X: 0, Y: 0, Z: 0 } } };
+    expect(reasons(est(g28, MACHINE, home))).toEqual(['POSITION_UNKNOWN@5', 'POSITION_UNKNOWN@5']);
+    const r = est(g28, Z80, home);
+    expect(r.complete).toBe(true);
+    expect(r.workOffsetAssumed).toBe(true);
+    // Z first: from work Z5 (machine -75) up to 0, 75 mm; then X and Y to the home.
+    expect(r.totalMs).toBeGreaterThan(est(g28.replace('G28\n', ''), Z80, masso).totalMs as number);
+  });
+
+  it('G30: unknown without a parking position; with one and an assumed offset, timed', () => {
+    const g30 = 'G21 G90 G54 F2400\nG0 X10 Y10 Z5\nG1 Z-2\nG0 Z5\nG30\nM30';
+    expect(reasons(est(g30, Z80, masso))).toEqual(['POSITION_UNKNOWN@5']);
+    const park = { ...masso, machine: { park: { X: 800, Y: 3900, Z: -20 } } };
+    expect(reasons(est(g30, MACHINE, park))).toEqual(['POSITION_UNKNOWN@5', 'POSITION_UNKNOWN@5']);
+    const r = est(g30, Z80, park);
+    expect(r.complete).toBe(true);
+    expect(r.workOffsetAssumed).toBe(true);
+  });
+
+  it('a program with none of them: the same number to the millisecond, assumed offset or not', () => {
+    // The golden program above, and a two-tool Masso job (a tool change moves Z's frame,
+    // which the work frame sees through: still complete).
+    const golden = [
+      'G21 G90 G17 F2400 S18000 M3',
+      'G0 X10 Y10 Z5',
+      'G1 Z-2',
+      'G1 X110 Y10',
+      'G2 X110 Y60 I0 J25',
+      'G1 X10 Y60',
+      'G3 X10 Y10 I0 J-25 Z-4',
+      'G0 Z5',
+      'M5',
+      'M30',
+    ].join('\n');
+    const machine = {
+      lookahead: 16,
+      blockRate: 400,
+      rapidRate: 8000,
+      spinUpSeconds: 8,
+      spinDownSeconds: 8,
+      calibration: { timeFactor: 1.05, accelFactor: 0.9 },
+    };
+    const g = est(golden, m({ ...machine, assumedWorkOffset: { Z: -80 } }));
+    expect(g.knownMs).toBe(27287);
+    expect(g.totalMs).toBe(27287);
+    expect(g.workOffsetAssumed).toBe(false);
+
+    const tools =
+      'G21 G90 G54\nT1 M6\nM3 S18000\nG0 X10 Y10 Z5\nG1 Z-2 F1200\nG1 X60\nG0 Z5\nT2 M6\nM3 S18000\nG0 X20 Y20 Z5\nG1 Z-3 F900\nG1 Y80\nG0 Z5\nM5\nM30';
+    const a = est(tools, MACHINE, masso);
+    const b = est(tools, Z80, masso);
+    expect(a.complete).toBe(true);
+    expect(b.totalMs).toBe(a.totalMs);
+    expect(b.workOffsetAssumed).toBe(false);
+  });
+
+  it('refuses an assumed work offset that is not a finite number on X, Y or Z', () => {
+    expect(() => est('G1 X1 F100', m({ assumedWorkOffset: { Z: Number.NaN } }))).toThrow(
+      /assumedWorkOffset/,
+    );
+    expect(() => est('G1 X1 F100', m({ assumedWorkOffset: { A: 1 } as never }))).toThrow(
+      /assumedWorkOffset/,
+    );
+  });
+});

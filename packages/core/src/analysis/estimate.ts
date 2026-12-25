@@ -27,6 +27,7 @@ import {
   type InterpretResult,
   type Position,
   type Step,
+  type TravelFrame,
 } from '../interp/types.js';
 
 /** One axis's limits: velocity per minute, acceleration per second squared. */
@@ -68,6 +69,15 @@ export interface EstimateMachine {
   readonly pauseSeconds: number;
   /** Null when the machine isn't calibrated: both factors are then 1. */
   readonly calibration: { readonly timeFactor: number; readonly accelFactor: number } | null;
+  /**
+   * Where a work position of 0 typically sits on the machine, per linear axis (machine
+   * mm, the work offset and tool length together, as the controller applies them). Used
+   * only for a move between a work position and one the program doesn't put in the
+   * same frame (a G53 move, a home or parking position): without it, such a move's
+   * length isn't known (`POSITION_UNKNOWN`). With it, the move is timed and the result
+   * says the work offset was assumed (`workOffsetAssumed`).
+   */
+  readonly assumedWorkOffset?: Partial<Record<'X' | 'Y' | 'Z', number>>;
 }
 
 export interface EstimateOptions {
@@ -84,7 +94,13 @@ export type UnknownReason =
   | 'FEED_ZERO'
   | 'RPM_UNKNOWN'
   | 'WAIT_FOR_INPUT'
-  | 'AXIS_NOT_DESCRIBED';
+  | 'AXIS_NOT_DESCRIBED'
+  /**
+   * A move between positions in different frames whose distance isn't known: a work
+   * position and a machine one (G53, a home or parking position) with no assumed work
+   * offset, a coordinate system change between them, or a parking position not known.
+   */
+  | 'POSITION_UNKNOWN';
 
 export interface EstimateUnknown {
   readonly line: number;
@@ -114,6 +130,11 @@ export interface EstimateResult {
   /** False whenever there are unknowns. An incomplete estimate is never priced automatically. */
   readonly complete: boolean;
   readonly calibrated: boolean;
+  /**
+   * True when some move was timed with `assumedWorkOffset` standing in for the work
+   * offset: the total rests on that assumption, and a note names the axes.
+   */
+  readonly workOffsetAssumed: boolean;
   /** Assumptions a quote should show (e.g. "M1 optional stops counted as 0 s"). */
   readonly notes: readonly string[];
 }
@@ -252,6 +273,9 @@ function checkMachine(machine: EstimateMachine, options: EstimateOptions): void 
   nonNegative(machine.toolChangeSeconds, 'toolChangeSeconds');
   nonNegative(machine.programStartSeconds, 'programStartSeconds');
   nonNegative(machine.pauseSeconds, 'pauseSeconds');
+  for (const [a, v] of Object.entries(machine.assumedWorkOffset ?? {}))
+    if (!['X', 'Y', 'Z'].includes(a) || !(v === undefined || Number.isFinite(v)))
+      fail(`assumedWorkOffset.${a} must be X, Y or Z, a finite number of mm`);
   if (machine.calibration !== null) {
     positive(machine.calibration.timeFactor, 'calibration.timeFactor');
     positive(machine.calibration.accelFactor, 'calibration.accelFactor');
@@ -312,6 +336,15 @@ export function estimateTime(
   };
   if ('diagnostics' in input) {
     for (const d of input.diagnostics) {
+      // A parking position not known: the move there isn't a step at all.
+      if (d.code === 'SEMANTIC_PARK_UNKNOWN') {
+        unknowns.push({
+          line: d.line,
+          ...(d.file !== undefined ? { file: d.file } : {}),
+          reason: 'POSITION_UNKNOWN',
+        });
+        continue;
+      }
       if (d.severity !== 'error') continue;
       unknowns.push({
         line: d.line,
@@ -342,13 +375,35 @@ export function estimateTime(
     flush();
   };
 
+  // The end of the last move: where the next one starts, in what frame (null: the start).
+  let last: { frame: TravelFrame | undefined; offset: Position } | null = null;
+  const assumedAxes = new Set<Axis>();
+  let assumedMoves = 0;
+
   for (const step of steps) {
     switch (step.kind) {
       case 'linear':
       case 'arc': {
+        const placed = place(step, last, machine.assumedWorkOffset, assumedAxes);
+        last = { frame: step.frame, offset: step.offset };
+        if (placed === null) {
+          unknown(step, 'POSITION_UNKNOWN');
+          stop();
+          continue;
+        }
+        if (placed !== step) assumedMoves++;
         // A per-rev feed needs a turning spindle: stopped, its last speed doesn't count.
         const rpmNow = spindleOn ? rpm : null;
-        const segs = segmentOf(step, machine, axisLimit, accelFactor, rpmNow, tool, block, unknown);
+        const segs = segmentOf(
+          placed,
+          machine,
+          axisLimit,
+          accelFactor,
+          rpmNow,
+          tool,
+          block,
+          unknown,
+        );
         if (segs === null) {
           stop();
           continue;
@@ -416,6 +471,15 @@ export function estimateTime(
   if (!machine.rapidModelConfirmed)
     notes.push(`rapids modelled as ${machine.rapidModel}, not yet measured on this machine`);
   if (machine.calibration === null) notes.push('the machine is not calibrated');
+  if (assumedMoves > 0) {
+    const at = [...assumedAxes]
+      .sort()
+      .map((a) => `${a} ${machine.assumedWorkOffset?.[a as 'X' | 'Y' | 'Z']}`)
+      .join(', ');
+    notes.push(
+      `${assumedMoves} move(s) between work and machine positions timed with the work zero assumed at machine ${at} mm`,
+    );
+  }
   if (pausesM1 > 0)
     notes.push(`${pausesM1} optional stop(s) (M1) counted as ${optionalStop} s each`);
   if (speedChanges > 0)
@@ -439,8 +503,58 @@ export function estimateTime(
     unknowns,
     complete,
     calibrated: machine.calibration !== null,
+    workOffsetAssumed: assumedMoves > 0,
     notes,
   };
+}
+
+/**
+ * A move as the estimate times it, or null when its length isn't known. Its ends are
+ * compared axis by axis in the frames the interpreter stamped (TravelFrame):
+ * - both pinned (machine positions), or neither and in the same work frame: as written;
+ * - from the start position (frame id 0): as written, the start being where the
+ *   program's numbers put it, as always;
+ * - otherwise the distance depends on an offset this estimate doesn't know. With an
+ *   assumed work offset for the axis, a work position is placed at `to - offset +
+ *   assumed` and a pinned one where it is, and the move is timed between them (lines
+ *   only: an arc across frames is unknown). Anything else is unknown.
+ */
+function place(
+  step: Extract<Step, { kind: 'linear' | 'arc' }>,
+  last: { frame: TravelFrame | undefined; offset: Position } | null,
+  assumed: EstimateMachine['assumedWorkOffset'],
+  assumedAxes: Set<Axis>,
+): Extract<Step, { kind: 'linear' | 'arc' }> | null {
+  const end = step.frame;
+  if (!end) return step; // a producer that stamps no frames: nothing to compare
+  const start = last?.frame;
+  if (last && !start) return step;
+  const apart: Axis[] = [];
+  for (const a of AXES) {
+    const p0 = start ? start.pinned.includes(a) : false;
+    const p1 = end.pinned.includes(a);
+    if (p0 && p1) continue;
+    if (!p0 && (start ? start.ids[a] : 0) === 0) continue; // from the start position
+    if (!p0 && !p1 && start && start.work[a] === end.work[a]) continue;
+    apart.push(a);
+  }
+  if (apart.length === 0) return step;
+  if (step.kind !== 'linear' || !assumed || !start || !last) return null;
+  const from = { ...step.from };
+  const to = { ...step.to };
+  for (const a of apart) {
+    const v = a === 'X' || a === 'Y' || a === 'Z' ? assumed[a] : undefined;
+    if (v === undefined) return null;
+    const at = (f: TravelFrame, p: Position, offset: Position): number | null =>
+      f.pinned.includes(a) ? p[a] : f.atWork?.includes(a) ? p[a] - offset[a] + v : null;
+    const f0 = at(start, step.from, last.offset);
+    const f1 = at(end, step.to, step.offset);
+    if (f0 === null || f1 === null) return null;
+    from[a] = f0;
+    to[a] = f1;
+  }
+  for (const a of apart) assumedAxes.add(a);
+  return { ...step, from, to };
 }
 
 /**
