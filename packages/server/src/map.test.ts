@@ -10,7 +10,7 @@ const p = (value: number, source = 'manual') => ({ value, source });
 const FULL = {
   format: 'woodpatch-gcode-machine',
   version: 1,
-  revision: 2,
+  revision: 3,
   id: 'test-7',
   name: 'Test router (fictional)',
   dialect: 'masso-g3-5.13',
@@ -31,6 +31,11 @@ const FULL = {
   },
   spindle: { minRpm: p(6000), maxRpm: p(20000), spinUpSeconds: p(7), spinDownSeconds: p(6) },
   overheads: { toolChangeSeconds: p(45), programStartSeconds: p(20), pauseSeconds: p(30) },
+  positions: {
+    home: { X: p(-5), Y: p(3000), Z: p(2) },
+    park: { X: p(700), Y: p(2900), Z: p(-10) },
+    assumedWorkOffset: { X: p(-900), Y: p(-400), Z: p(-90) },
+  },
   calibration: {
     status: 'calibrated',
     fittedOn: '2026-10-01',
@@ -70,7 +75,7 @@ const FIXED: readonly [RegExp, string][] = [
   [/^version$/, 'one value only: version 1'],
   [
     /^revision$/,
-    'this record holds a revision 2 field, so 2 is its only valid revision; the echo carries it (tested below)',
+    'this record holds a revision 3 field, so 3 is its only valid revision; the echo carries it (tested below)',
   ],
   [/^calibration\.status$/, 'it switches the calibration branch: tested below'],
 ];
@@ -114,6 +119,8 @@ const out = (record: unknown) => {
     machine: m.machine,
     travel: m.travel,
     dialect: m.dialect.id,
+    positions: m.positions,
+    overheadsUnset: m.overheadsUnset,
     echo: echoRecord(record as MachineRecord),
   });
 };
@@ -172,6 +179,7 @@ describe('mapRecord', () => {
       programStartSeconds: 20,
       pauseSeconds: 30,
       calibration: { timeFactor: 1.05, accelFactor: 0.9 },
+      assumedWorkOffset: { X: -900, Y: -400, Z: -90 },
     });
     // B has no min and max: continuous, so not travel-checked.
     expect(m.travel).toEqual({
@@ -184,7 +192,7 @@ describe('mapRecord', () => {
     expect(echoRecord(FULL as MachineRecord)).toEqual({
       id: 'test-7',
       version: 1,
-      revision: 2,
+      revision: 3,
       calibration: 'calibrated',
     });
   });
@@ -236,5 +244,30 @@ describe('mapRecord', () => {
       expect(validateMachine(r)).toEqual([]);
       expect(mapRecord(r as MachineRecord).dialect.id).toBe(dialect);
     }
+  });
+});
+
+describe('mapRecord: positions and unset overheads (revision 3)', () => {
+  it('gives home and park to the interpreter, and the assumed work offset to the estimator', () => {
+    const m = mapRecord(FULL as MachineRecord);
+    expect(m.positions).toEqual({
+      home: { X: -5, Y: 3000, Z: 2 },
+      park: { X: 700, Y: 2900, Z: -10 },
+    });
+    expect(m.machine.assumedWorkOffset).toEqual({ X: -900, Y: -400, Z: -90 });
+    expect(m.overheadsUnset).toEqual([]);
+  });
+
+  it('without them: no positions, no assumed offset, and every overhead left out is listed', () => {
+    const bare = structuredClone(FULL) as Record<string, unknown>;
+    delete bare['positions'];
+    delete bare['overheads'];
+    const m = mapRecord(bare as unknown as MachineRecord);
+    expect(m.positions).toEqual({});
+    expect('assumedWorkOffset' in m.machine).toBe(false);
+    expect(m.overheadsUnset).toEqual(['toolChangeSeconds', 'programStartSeconds', 'pauseSeconds']);
+    const some = structuredClone(FULL) as { overheads: Record<string, unknown> };
+    delete some.overheads['pauseSeconds'];
+    expect(mapRecord(some as unknown as MachineRecord).overheadsUnset).toEqual(['pauseSeconds']);
   });
 });

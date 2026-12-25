@@ -225,3 +225,78 @@ describe('the calibration age (ADR-0048)', () => {
     }
   });
 });
+
+describe('positions and overheads in the response (revision 3)', () => {
+  // The example record is generic; these runs use the Masso dialect, whose G28 and G30
+  // go to the machine's own positions.
+  const masso = (extra: object = {}) => ({
+    ...EXAMPLE,
+    dialect: 'masso-g3-5.13',
+    revision: 3,
+    ...extra,
+  });
+  const m = (v: number) => ({ value: v, source: 'manual' });
+  const G53 = 'G21 G90 G54\nG0 X10 Y10 Z5\nG1 Z-2 F300\nG1 X50 F1500\nG53 G0 Z-5\nM30\n';
+  const G30 = 'G21 G90 G54\nG0 X10 Y10 Z5\nG1 Z-2 F300\nG0 Z5\nG30\nM30\n';
+  const reasons = (r: EstimateResponse) =>
+    r.estimate.unknowns.items.map((u) => `${u.reason}@${u.line}`);
+
+  it('G53 without an assumed work offset: no total, and the move is named', () => {
+    const r = run(G53, masso());
+    expect(r.estimate.totalMs).toBeNull();
+    expect(r.estimate.complete).toBe(false);
+    expect(reasons(r)).toEqual(['POSITION_UNKNOWN@5']);
+    expect(r.estimate.workOffsetAssumed).toBe(false);
+  });
+
+  it('G53 with one: a total, and the assumption said as a field and a note', () => {
+    const r = run(G53, masso({ positions: { assumedWorkOffset: { Z: m(-80) } } }));
+    expect(r.estimate.complete).toBe(true);
+    expect(r.estimate.totalMs).toBeTypeOf('number');
+    expect(r.estimate.workOffsetAssumed).toBe(true);
+    expect(r.estimate.notes.items.join('\n')).toContain('work zero assumed at machine Z -80 mm');
+  });
+
+  it('G30 needs the parking position, and the assumed offset to come back from it', () => {
+    expect(reasons(run(G30, masso()))).toEqual(['POSITION_UNKNOWN@5']);
+    const park = { park: { X: m(700), Y: m(900), Z: m(-10) } };
+    expect(run(G30, masso({ positions: park })).estimate.complete).toBe(false);
+    const r = run(
+      G30,
+      masso({ positions: { ...park, assumedWorkOffset: { X: m(-900), Y: m(-400), Z: m(-90) } } }),
+    );
+    expect(r.estimate.complete).toBe(true);
+    expect(r.estimate.workOffsetAssumed).toBe(true);
+  });
+
+  it('lists the overheads the record leaves out, always, with a note each', () => {
+    const none = run(JOB, { ...EXAMPLE, overheads: undefined });
+    expect(none.estimate.overheadsUnset).toEqual([
+      'toolChangeSeconds',
+      'programStartSeconds',
+      'pauseSeconds',
+    ]);
+    expect(none.estimate.notes.items).toContain(
+      'tool change time not in the machine record: counted as 0 s',
+    );
+    const all = run(JOB, {
+      ...EXAMPLE,
+      overheads: { toolChangeSeconds: m(60), programStartSeconds: m(20), pauseSeconds: m(30) },
+    });
+    expect(all.estimate.overheadsUnset).toEqual([]);
+    expect(all.estimate.notes.items.join('\n')).not.toContain('not in the machine record');
+  });
+
+  it('a job with none of G28, G30 or G53: the same total with positions or without', () => {
+    const plain = run(JOB, masso());
+    const withPositions = run(
+      JOB,
+      masso({
+        positions: { home: { X: m(0), Y: m(0), Z: m(0) }, assumedWorkOffset: { Z: m(-80) } },
+      }),
+    );
+    expect(plain.estimate.complete).toBe(true);
+    expect(withPositions.estimate.totalMs).toBe(plain.estimate.totalMs);
+    expect(withPositions.estimate.workOffsetAssumed).toBe(false);
+  });
+});
