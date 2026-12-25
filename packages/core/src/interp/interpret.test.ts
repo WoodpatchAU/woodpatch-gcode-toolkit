@@ -566,6 +566,39 @@ describe('fast path', () => {
   });
 });
 
+describe('TravelFrame.atWork: which ends are at a work position', () => {
+  const frames = (src: string, opts: InterpretOptions = {}) =>
+    interpret(parse(src), { dialect: MASSO_G3, ...opts })
+      .steps.filter((s) => s.kind === 'linear' || s.kind === 'arc')
+      .map((s) => ('frame' in s ? (s.frame?.atWork ?? []) : null));
+
+  it('an absolute work move is at work; G53 is pinned, not at work', () => {
+    expect(frames('G21 G90\nG0 X10 Y20 Z5\nG53 G0 Z-5\nG0 X0\nM30')).toEqual([
+      ['X', 'Y', 'Z'],
+      ['X', 'Y'],
+      ['X', 'Y'],
+    ]);
+  });
+
+  it('the start position and an unknown home are not at work', () => {
+    // Y and Z are never moved: they stay at the start position.
+    expect(frames('G21 G90\nG0 X10\nM30')).toEqual([['X']]);
+    // Masso G28 without a supplied home: to an assumed origin, so nowhere known.
+    expect(frames('G21 G90\nG0 X10 Y10 Z5\nG28\nM30').at(-1)).toEqual([]);
+  });
+
+  it('an axis stays at work across a coordinate system change: a work position of the old one', () => {
+    expect(frames('G21 G90 G54\nG0 X10 Y10 Z5\nG55\nG0 X1\nG28\nG0 Y1\nM30')).toEqual([
+      ['X', 'Y', 'Z'],
+      ['X', 'Y', 'Z'],
+      // G28 moves Z first, then X and Y, each to a home nobody gave.
+      ['X', 'Y'],
+      [],
+      ['Y'],
+    ]);
+  });
+});
+
 describe('a canned cycle with a very large repeat count', () => {
   // Its steps were spread as arguments, and past the engine's argument limit (a few
   // hundred thousand) push threw: interpret() must never throw.

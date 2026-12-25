@@ -21,5 +21,8 @@ the applications that store machine records. Zero runtime dependencies.
 - `schema/machine-record-v1.schema.json`: JSON Schema draft 2020-12 for other
   languages. It's a subset of `validateMachine`, which is authoritative.
 - `examples/example-router.json`: a fictional, uncalibrated example record.
+- Revisions: 2 adds `planner.rapidModel` (ADR-0048); 3 adds `positions` (`home`,
+  `park`, `assumedWorkOffset`, ADR-0056). A record is validated strictly against the
+  revision it states.
 
 It stays `"private": true` until the release pipeline exists.

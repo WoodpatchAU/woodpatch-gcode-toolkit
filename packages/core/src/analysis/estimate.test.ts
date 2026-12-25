@@ -658,6 +658,200 @@ describe('estimateTime: arcs in pieces (ADR-0043)', () => {
   });
 });
 
+describe('moves between work and machine positions (POSITION_UNKNOWN, assumedWorkOffset)', () => {
+  const masso = { dialect: MASSO_G3 } as const;
+  const reasons = (r: ReturnType<typeof est>) => r.unknowns.map((u) => `${u.reason}@${u.line}`);
+  const Z80 = m({ assumedWorkOffset: { X: -1000, Y: -500, Z: -80 } });
+
+  it('G53: unknown without an assumed work offset; with one, timed as the same moves in work terms', () => {
+    const g53 = [
+      'G21 G90 G17 G54 F2400',
+      'G0 X10 Y10 Z75',
+      'G53 G0 Z-5',
+      'G0 Z5',
+      'G1 Z-2',
+      'G1 X50',
+      'G53 G0 Z-5',
+      'M30',
+    ].join('\n');
+    const bare = est(g53, MACHINE, masso);
+    expect(bare.totalMs).toBeNull();
+    expect(bare.complete).toBe(false);
+    expect(bare.workOffsetAssumed).toBe(false);
+    expect(reasons(bare)).toEqual([
+      'POSITION_UNKNOWN@3',
+      'POSITION_UNKNOWN@4',
+      'POSITION_UNKNOWN@7',
+    ]);
+
+    const assumed = est(g53, Z80, masso);
+    expect(assumed.complete).toBe(true);
+    expect(assumed.workOffsetAssumed).toBe(true);
+    expect(assumed.notes.join('\n')).toContain(
+      '3 move(s) between work and machine positions timed with the work zero assumed at machine Z -80 mm',
+    );
+    // Machine Z-5 is work Z75 when the zero is at machine Z-80.
+    const work = est(g53.replaceAll('G53 G0 Z-5', 'G0 Z75'), MACHINE, masso);
+    expect(work.complete).toBe(true);
+    expect(assumed.totalMs).toBe(work.totalMs);
+  });
+
+  it('G28: unknown without a home; with home and an assumed offset, timed', () => {
+    const g28 = 'G21 G90 G54 F2400\nG0 X10 Y10 Z5\nG1 Z-2\nG0 Z5\nG28\nM30';
+    // Two moves on line 5: Z first, then X and Y together.
+    expect(reasons(est(g28, Z80, masso))).toEqual(['POSITION_UNKNOWN@5', 'POSITION_UNKNOWN@5']);
+    const home = { ...masso, machine: { home: { X: 0, Y: 0, Z: 0 } } };
+    expect(reasons(est(g28, MACHINE, home))).toEqual(['POSITION_UNKNOWN@5', 'POSITION_UNKNOWN@5']);
+    const r = est(g28, Z80, home);
+    expect(r.complete).toBe(true);
+    expect(r.workOffsetAssumed).toBe(true);
+    // Z first: from work Z5 (machine -75) up to 0, 75 mm; then X and Y to the home.
+    expect(r.totalMs).toBeGreaterThan(est(g28.replace('G28\n', ''), Z80, masso).totalMs as number);
+  });
+
+  it('G30: unknown without a parking position; with one and an assumed offset, timed', () => {
+    const g30 = 'G21 G90 G54 F2400\nG0 X10 Y10 Z5\nG1 Z-2\nG0 Z5\nG30\nM30';
+    expect(reasons(est(g30, Z80, masso))).toEqual(['POSITION_UNKNOWN@5']);
+    const park = { ...masso, machine: { park: { X: 800, Y: 3900, Z: -20 } } };
+    expect(reasons(est(g30, MACHINE, park))).toEqual(['POSITION_UNKNOWN@5', 'POSITION_UNKNOWN@5']);
+    const r = est(g30, Z80, park);
+    expect(r.complete).toBe(true);
+    expect(r.workOffsetAssumed).toBe(true);
+  });
+
+  it('a G53 or a park in the middle: only the moves to and from it are unknown', () => {
+    // Cutting before and after a machine-position move. A dwell on each side stops the
+    // machine there, with or without the break, so the cuts are planned the same way:
+    // the cut time is the same to the millisecond, and only the rapids around it go.
+    // (Without the dwells, the stop at an unknown move changes the junctions next to it,
+    // by a few ms.)
+    const job = (brk: string) =>
+      [
+        'G21 G90 G17 G54 F1200',
+        'G0 X10 Y10 Z5',
+        'G1 Z-2',
+        'G1 X60',
+        'G1 Y40',
+        'G4 P0.1',
+        brk,
+        'G0 X20 Y20',
+        'G0 Z5',
+        'G4 P0.1',
+        'G1 Z-3',
+        'G1 X70 Y70',
+        'G0 Z5',
+        'M30',
+      ].join('\n');
+    const none = est(job('G0 Z5'), MACHINE, masso);
+    expect(none.complete).toBe(true);
+
+    const g53 = est(job('G53 G0 Z-5'), MACHINE, masso);
+    // Line 7 goes to the machine position; line 8 moves X and Y only (Z stays at the
+    // machine position: no shift needed); line 9 brings Z back to a work position.
+    expect(reasons(g53)).toEqual(['POSITION_UNKNOWN@7', 'POSITION_UNKNOWN@9']);
+    expect(g53.cutMs).toBe(none.cutMs);
+    expect(g53.totalMs).toBeNull();
+
+    const park = { ...masso, machine: { park: { X: 800, Y: 3900, Z: -20 } } };
+    const g30 = est(job('G30'), MACHINE, park);
+    // G30 goes to the park in two moves, Z first, then X and Y; line 8 brings X and Y
+    // back to work positions, line 9 Z.
+    expect(reasons(g30)).toEqual([
+      'POSITION_UNKNOWN@7',
+      'POSITION_UNKNOWN@7',
+      'POSITION_UNKNOWN@8',
+      'POSITION_UNKNOWN@9',
+    ]);
+    expect(g30.cutMs).toBe(none.cutMs);
+  });
+
+  it('a program with none of them: the same number to the millisecond, assumed offset or not', () => {
+    // The golden program above, and a two-tool Masso job (a tool change moves Z's frame,
+    // which the work frame sees through: still complete).
+    const golden = [
+      'G21 G90 G17 F2400 S18000 M3',
+      'G0 X10 Y10 Z5',
+      'G1 Z-2',
+      'G1 X110 Y10',
+      'G2 X110 Y60 I0 J25',
+      'G1 X10 Y60',
+      'G3 X10 Y10 I0 J-25 Z-4',
+      'G0 Z5',
+      'M5',
+      'M30',
+    ].join('\n');
+    const machine = {
+      lookahead: 16,
+      blockRate: 400,
+      rapidRate: 8000,
+      spinUpSeconds: 8,
+      spinDownSeconds: 8,
+      calibration: { timeFactor: 1.05, accelFactor: 0.9 },
+    };
+    const g = est(golden, m({ ...machine, assumedWorkOffset: { Z: -80 } }));
+    expect(g.knownMs).toBe(27287);
+    expect(g.totalMs).toBe(27287);
+    expect(g.workOffsetAssumed).toBe(false);
+
+    const tools =
+      'G21 G90 G54\nT1 M6\nM3 S18000\nG0 X10 Y10 Z5\nG1 Z-2 F1200\nG1 X60\nG0 Z5\nT2 M6\nM3 S18000\nG0 X20 Y20 Z5\nG1 Z-3 F900\nG1 Y80\nG0 Z5\nM5\nM30';
+    const a = est(tools, MACHINE, masso);
+    const b = est(tools, Z80, masso);
+    expect(a.complete).toBe(true);
+    expect(b.totalMs).toBe(a.totalMs);
+    expect(b.workOffsetAssumed).toBe(false);
+  });
+
+  it('refuses an assumed work offset that is not a finite number on X, Y or Z', () => {
+    expect(() => est('G1 X1 F100', m({ assumedWorkOffset: { Z: Number.NaN } }))).toThrow(
+      /assumedWorkOffset/,
+    );
+    expect(() => est('G1 X1 F100', m({ assumedWorkOffset: { A: 1 } as never }))).toThrow(
+      /assumedWorkOffset/,
+    );
+  });
+});
+
+describe('moves between work frames', () => {
+  it('a coordinate system change between two work positions is timed as written, as before', () => {
+    const src = 'G21 G90 G54\nG0 X10 Y10 Z5\nG1 Z-1 F600\nG55\nG1 X40 F1200\nG54\nG0 Z5\nM30';
+    const r = est(src, MACHINE, { dialect: MASSO_G3 });
+    expect(r.complete).toBe(true);
+    expect(r.workOffsetAssumed).toBe(false);
+  });
+
+  it('an extended offset set from the active one (G10 L20.1), then selected', () => {
+    const src = [
+      'G21 G90 G17 G94 G54',
+      'G53 G0 Z-10',
+      'G0 X0 Y0',
+      'G10 L20.1 P100 X0 Y0',
+      'G10 L20 P100 Z-10',
+      'G54.1 P100',
+      'G1 X20 Y5 Z-3 F900',
+      'G53 G0 Z-10',
+      'G17 G54',
+      'G0 X10 Y10',
+      'M30',
+    ].join('\n');
+    // X and Y under P100 are work positions, as under G54. Z is P100's, set in machine
+    // terms, but a G92 or tool length offset on the controller would shift it: unknown...
+    const bare = est(src, MACHINE, { dialect: MASSO_G3 });
+    expect(bare.unknowns.map((u) => `${u.reason}@${u.line}`)).toEqual([
+      'POSITION_UNKNOWN@7',
+      'POSITION_UNKNOWN@8',
+    ]);
+    // ...unless the caller states neither is in force (the calibration tools do).
+    const r = est(src, MACHINE, {
+      dialect: MASSO_G3,
+      workOffsets: {},
+      toolLengthOffsetAtStart: 'off',
+    });
+    expect(r.unknowns).toEqual([]);
+    expect(r.complete).toBe(true);
+  });
+});
+
 describe('planning a long run in windows', () => {
   // A long run with no stop is planned in part once PLANNING.window segments are held,
   // so memory stays bounded. It must give the time planning the run whole gives.

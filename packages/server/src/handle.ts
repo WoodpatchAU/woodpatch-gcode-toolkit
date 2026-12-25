@@ -27,7 +27,7 @@ import {
   utcDay,
   type EstimateRequest,
 } from './contract.js';
-import { echoRecord, mapRecord, type RecordEcho } from './map.js';
+import { echoRecord, mapRecord, type Overhead, type RecordEcho } from './map.js';
 
 /** A list cut at MAX_LISTED entries, with how many there were. */
 export interface Listed<T> {
@@ -64,6 +64,16 @@ export interface EstimateResponse {
     dwellMs: number;
     complete: boolean;
     calibrated: boolean;
+    /**
+     * The overheads the machine record leaves out, counted as 0 s. Always present: an
+     * empty list when all are set. Never price automatically unless it's empty.
+     */
+    overheadsUnset: Overhead[];
+    /**
+     * True when a move between work and machine positions was timed with the record's
+     * `positions.assumedWorkOffset`: the total rests on it, and a note names the axes.
+     */
+    workOffsetAssumed: boolean;
     perTool: Listed<{ tool: number | null; ms: number }>;
     unknowns: Listed<EstimateUnknown>;
     notes: Listed<string>;
@@ -114,6 +124,17 @@ export function calibrationAgeNotes(request: EstimateRequest, today: string): st
   return [];
 }
 
+const OVERHEAD_NAMES: Readonly<Record<Overhead, string>> = {
+  toolChangeSeconds: 'tool change time',
+  programStartSeconds: 'program start time',
+  pauseSeconds: 'pause (M0) time',
+};
+
+/** A note for each overhead the record leaves out: a person must see it with the time. */
+export function overheadNotes(unset: readonly Overhead[]): string[] {
+  return unset.map((k) => `${OVERHEAD_NAMES[k]} not in the machine record: counted as 0 s`);
+}
+
 /**
  * The estimate's notes: the calibration age first, since it's about the whole estimate,
  * then the estimator's. The list is cut at MAX_LISTED, so a note at the end could be
@@ -140,11 +161,15 @@ export function handleEstimate(
   if (!DAY.test(today) || utcDay(Date.parse(today)) !== today) {
     throw new Error('today must be a real date, YYYY-MM-DD');
   }
-  const { machine, travel, dialect } = mapRecord(request.record);
+  const { machine, travel, dialect, positions, overheadsUnset } = mapRecord(request.record);
   const program = parse(request.gcode);
   // No resolveProgram: a request is one file, so a call to another file is refused,
-  // and the estimate is incomplete.
-  const result = interpret(program, { dialect });
+  // and the estimate is incomplete. The machine's home and parking positions, where the
+  // record gives them, make G28 and G30 moves known.
+  const result = interpret(program, {
+    dialect,
+    ...(positions.home || positions.park ? { machine: positions } : {}),
+  });
   const e = estimateTime(result, machine);
   // A run cut short always reports the error that cut it, so it's never complete.
   // Checked rather than assumed: an estimate priced from half a job is the costly bug.
@@ -171,13 +196,18 @@ export function handleEstimate(
       dwellMs: e.dwellMs,
       complete: e.complete,
       calibrated: e.calibrated,
+      overheadsUnset: [...overheadsUnset],
+      workOffsetAssumed: e.workOffsetAssumed,
       perTool: listed(e.perTool, (t) => ({ tool: t.tool, ms: t.ms })),
       unknowns: listed(e.unknowns, (u) => ({
         line: u.line,
         reason: u.reason,
         ...(u.file !== undefined ? { file: boundText(u.file) } : {}),
       })),
-      notes: estimateNotes(calibrationAgeNotes(request, today), e.notes),
+      notes: estimateNotes(
+        [...calibrationAgeNotes(request, today), ...overheadNotes(overheadsUnset)],
+        e.notes,
+      ),
     },
     travel: listed(checkTravel(result.steps, travel), finding),
     diagnostics: listed(diagnostics, finding),

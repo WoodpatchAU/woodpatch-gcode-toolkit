@@ -281,6 +281,8 @@ class Interpreter {
   private readonly pointIds: [number, number, number, number, number, number] = [0, 0, 0, 0, 0, 0];
   private readonly offsetIds: [number, number, number, number, number, number] = [1, 1, 1, 1, 1, 1];
   private nextFrameId = 2;
+  /** Point ids given by `lost`: a place nobody knows, not a work position. */
+  private readonly lostIds = new Set<number>();
   /**
    * Per frame id made by a TOOL LENGTH change (M6, M6.1, G43, a header G49), the work
    * frame it is in, so `TravelFrame.work` can see through it. Under a tool length
@@ -2436,7 +2438,9 @@ class Interpreter {
   private lost(axes: Iterable<Axis>): void {
     for (const a of axes) {
       this.pinnedBits &= ~(1 << AXIS_INDEX[a]);
-      this.pointIds[AXIS_INDEX[a]] = this.nextFrameId++;
+      const id = this.nextFrameId++;
+      this.pointIds[AXIS_INDEX[a]] = id;
+      this.lostIds.add(id);
     }
     this.frameCache = null;
   }
@@ -2475,6 +2479,12 @@ class Interpreter {
       },
       ...(this.cutterComp !== 'off' ? { compensated: this.plane } : {}),
     };
+    // Axes at a work position: unpinned, and neither the start nor a place lost track of.
+    const atWork = AXES.filter((a) => {
+      const id = this.pointIds[AXIS_INDEX[a]] as number;
+      return !this.isPinned(a) && id !== 0 && !this.lostIds.has(id);
+    });
+    if (atWork.length > 0) (frame as { atWork?: readonly Axis[] }).atWork = atWork;
     this.frameCache = frame;
     return frame;
   }

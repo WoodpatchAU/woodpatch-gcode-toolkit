@@ -392,7 +392,16 @@ export function runAcceptance({
   // Each job estimated with exactly the values the candidate holds.
   const estimateAt = (programText, jd) => {
     const { machine, dialect } = server.mapRecord(candidate);
-    const result = core.interpret(core.parse(programText), { dialect });
+    // No G92 and no tool length offset in force at the start (`workOffsets: {}`,
+    // `toolLengthOffsetAtStart: 'off'`): a planes program sets G54.1 P100 in machine terms
+    // and stops at M0 until the operator reads work Z0 at machine Z = the safe height,
+    // which checks the whole Z offset. Its Z moves are then machine positions, and its
+    // estimate complete. The other programs set no offset, so it changes nothing there.
+    const result = core.interpret(core.parse(programText), {
+      dialect,
+      workOffsets: {},
+      toolLengthOffsetAtStart: 'off',
+    });
     const e = core.estimateTime(result, {
       ...machine,
       junctionDeviation: jd,

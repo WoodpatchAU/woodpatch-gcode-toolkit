@@ -17,14 +17,23 @@ import {
   type Dialect,
   type EstimateAxis,
   type EstimateMachine,
+  type Position,
   type TravelLimits,
 } from '@woodpatch/gcode-core';
-import type { MachineRecord, P } from '@woodpatch/gcode-db';
+import type { MachinePoint, MachineRecord, P } from '@woodpatch/gcode-db';
+
+/** The overheads a record may leave out: then counted as 0 s, and reported as unset. */
+export const OVERHEADS = ['toolChangeSeconds', 'programStartSeconds', 'pauseSeconds'] as const;
+export type Overhead = (typeof OVERHEADS)[number];
 
 export interface Mapped {
   readonly machine: EstimateMachine;
   readonly travel: TravelLimits;
   readonly dialect: Dialect;
+  /** The machine's own positions, for the interpreter (Masso G28/G30). Empty: none known. */
+  readonly positions: { readonly home?: Partial<Position>; readonly park?: Partial<Position> };
+  /** The overheads the record leaves out, counted as 0 s: never priced automatically. */
+  readonly overheadsUnset: readonly Overhead[];
 }
 
 /** What every response echoes of the record (ADR-0041), besides its hash. */
@@ -39,6 +48,18 @@ const axis = (a: { maxVelocity: P; acceleration: P }): EstimateAxis => ({
   maxVelocity: a.maxVelocity.value,
   acceleration: a.acceleration.value,
 });
+
+const point = (
+  q: MachinePoint | undefined,
+): Partial<Record<'X' | 'Y' | 'Z', number>> | undefined => {
+  if (!q) return undefined;
+  const o: Partial<Record<'X' | 'Y' | 'Z', number>> = {};
+  for (const a of ['X', 'Y', 'Z'] as const) {
+    const v = q[a];
+    if (v) o[a] = v.value;
+  }
+  return o;
+};
 
 /** Throws only on a record `validateMachine` would refuse: callers validate first. */
 export function mapRecord(r: MachineRecord): Mapped {
@@ -69,6 +90,7 @@ export function mapRecord(r: MachineRecord): Mapped {
   // (revision 1, or left out), 'coordinated' is assumed: what the operator's router does
   // (operator, 2026-10-24). Unconfirmed, every estimate notes the assumption.
   const rapid = r.planner.rapidModel;
+  const assumed = point(r.positions?.assumedWorkOffset);
   const machine: EstimateMachine = {
     axes,
     ...(r.rapidRate ? { rapidRate: r.rapidRate.value } : {}),
@@ -86,8 +108,13 @@ export function mapRecord(r: MachineRecord): Mapped {
       cal.status === 'calibrated'
         ? { timeFactor: cal.timeFactor, accelFactor: cal.accelFactor }
         : null,
+    ...(assumed ? { assumedWorkOffset: assumed } : {}),
   };
-  return { machine, travel, dialect };
+  const home = point(r.positions?.home);
+  const park = point(r.positions?.park);
+  const positions = { ...(home ? { home } : {}), ...(park ? { park } : {}) };
+  const overheadsUnset = OVERHEADS.filter((k) => r.overheads?.[k] === undefined);
+  return { machine, travel, dialect, positions, overheadsUnset };
 }
 
 export function echoRecord(r: MachineRecord): RecordEcho {

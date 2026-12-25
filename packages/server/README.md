@@ -36,5 +36,13 @@ contract is ADR-0044 (`docs/DECISIONS.md`). It has no third-party runtime depend
 **Pricing from an estimate:**
 
 - Price only from `estimate.totalMs`, and automatically only when `estimate.complete`
-  and `estimate.calibrated` are both true.
+  and `estimate.calibrated` are both true and `estimate.overheadsUnset` is empty.
+  `overheadsUnset` is always present: if it's missing, treat the answer as incomplete.
 - `knownMs` is an "at least", never a price input.
+- Show `estimate.notes`, and `estimate.workOffsetAssumed`, wherever the time is shown.
+  With `workOffsetAssumed`, some moves between work and machine positions (G53, G28,
+  G30) were timed with the record's `positions.assumedWorkOffset` standing in for the
+  real offset (ADR-0056).
+- An unknown's `reason` can gain values in later versions: treat one you don't know as
+  unknown, never as fine. `POSITION_UNKNOWN` is a move to or from a position the program
+  doesn't fix and the record doesn't give.

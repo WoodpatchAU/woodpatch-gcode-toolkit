@@ -185,7 +185,7 @@ describe('validateMachine: revision 2, the rapid model', () => {
 
   it('judges only against a revision it reads: a bad revision is the one problem', () => {
     const r = withField('planner.rapidModel', { value: 'coordinated', source: 'manual' });
-    expect(codes(validateMachine(withField('revision', 3, r)))).toEqual([
+    expect(codes(validateMachine(withField('revision', 4, r)))).toEqual([
       'MACHINE_VERSION revision',
     ]);
     expect(codes(validateMachine(withField('revision', '1', r)))).toEqual([
@@ -230,8 +230,8 @@ describe('validateMachine: identity fields', () => {
   });
 
   it('refuses a revision newer than it knows, and a non-integer one', () => {
-    expect(validateMachine(withField('revision', 2))).toEqual([]);
-    expect(codes(validateMachine(withField('revision', 3)))).toEqual(['MACHINE_VERSION revision']);
+    expect(validateMachine(withField('revision', 3))).toEqual([]);
+    expect(codes(validateMachine(withField('revision', 4)))).toEqual(['MACHINE_VERSION revision']);
     expect(codes(validateMachine(withField('revision', 1.5)))).toEqual(['MACHINE_TYPE revision']);
     expect(codes(validateMachine(withField('revision', 0)))).toEqual(['MACHINE_RANGE revision']);
   });
@@ -592,6 +592,13 @@ describe('the JSON Schema', () => {
     };
     (r['spindle'] as Rec)['minRpm'] = p(6000);
     r['overheads'] = { toolChangeSeconds: p(60), programStartSeconds: p(30), pauseSeconds: p(120) };
+    r['revision'] = 3;
+    const point = (x: number, y: number, z: number): Rec => ({ X: p(x), Y: p(y), Z: p(z) });
+    r['positions'] = {
+      home: point(0, 0, 0),
+      park: point(800, 1200, -20),
+      assumedWorkOffset: point(-1000, -500, -80),
+    };
     return r;
   }
   function fullCalibrated(): Rec {
@@ -671,6 +678,8 @@ describe('the JSON Schema', () => {
       ['planner', at('planner')],
       ['spindle', at('spindle')],
       ['overheads', at('overheads')],
+      ['positions', at('positions')],
+      ['point', at('positions', 'home')],
       ['uncalibrated', cal[0] as S],
       ['calibrated', cal[1] as S],
       ['residuals', ((cal[1] as S)['properties'] as S)['residuals'] as S],
@@ -685,6 +694,8 @@ describe('the JSON Schema', () => {
       );
     }
     for (const a of ['Y', 'Z']) expect(at('axes', a)).toEqual(at('axes', 'X'));
+    for (const k of ['park', 'assumedWorkOffset'])
+      expect(at('positions', k)['properties']).toEqual(at('positions', 'home')['properties']);
     for (const a of ['B', 'C']) expect(at('axes', a)).toEqual(at('axes', 'A'));
   });
 
@@ -780,10 +791,14 @@ describe('the JSON Schema', () => {
   });
 
   it("the schema's revision conditions are the code's SINCE_REVISION", () => {
-    // Each condition: if revision is n, then none of the fields a later revision added.
+    // Each condition: if revision is n (or at most n), then none of the fields a later
+    // revision added.
     const said: Record<string, number> = {};
     for (const c of SCHEMA['allOf'] as S[]) {
-      const n = (((c['if'] as S)['properties'] as S)['revision'] as S)['const'] as number;
+      const rev = ((c['if'] as S)['properties'] as S)['revision'] as S;
+      const n = (rev['const'] ?? rev['maximum']) as number;
+      const top = ((c['then'] as S)['not'] as S | undefined)?.['required'] as string[] | undefined;
+      for (const f of top ?? []) said[f] = Math.min(said[f] ?? Infinity, n + 1);
       const walk = (t: S, path: string): void => {
         for (const [k, v] of Object.entries((t['properties'] ?? {}) as S)) {
           const at = path === '' ? k : `${path}.${k}`;
@@ -812,10 +827,53 @@ describe('the JSON Schema', () => {
         .filter((f) => f['$ref'] === '#/$defs/P'),
       ...props(at('spindle')).map((k) => at('spindle', k)),
       ...props(at('overheads')).map((k) => at('overheads', k)),
+      ...['home', 'park', 'assumedWorkOffset'].flatMap((k) =>
+        props(at('positions', k)).map((a) => at('positions', k, a)),
+      ),
     ];
     for (const f of fields) {
       const value = (f['properties'] as S)['value'] as S;
       expect(value['description']).toMatch(/^In \S/);
     }
+  });
+});
+
+describe('validateMachine: revision 3, positions', () => {
+  const point = (x: number, z: number): Rec => ({ X: p(x), Z: p(z) });
+  const rev3 = (positions: unknown): Rec =>
+    withField('positions', positions, withField('revision', 3));
+
+  it('takes home, park and an assumed work offset, each axis optional', () => {
+    expect(validateMachine(rev3({ home: point(0, 0) }))).toEqual([]);
+    expect(
+      validateMachine(rev3({ park: { Z: p(-20) }, assumedWorkOffset: { Z: p(-80) } })),
+    ).toEqual([]);
+    expect(validateMachine(rev3({}))).toEqual([]);
+    // Optional: a revision 3 record without it is valid.
+    expect(validateMachine(withField('revision', 3))).toEqual([]);
+  });
+
+  it('refuses it in a revision 2 record, as an unknown field there', () => {
+    expect(
+      validateMachine(withField('positions', { home: point(0, 0) }, withField('revision', 2))),
+    ).toEqual([
+      {
+        code: 'MACHINE_UNKNOWN_FIELD',
+        path: '',
+        message: 'has a field "positions" that needs revision 3',
+      },
+    ]);
+  });
+
+  it('refuses another axis, a value past the travel bound, and a stray field', () => {
+    expect(codes(validateMachine(rev3({ home: { A: p(0) } })))).toEqual([
+      'MACHINE_UNKNOWN_FIELD positions.home',
+    ]);
+    expect(codes(validateMachine(rev3({ park: { Z: p(100_001) } })))).toEqual([
+      'MACHINE_RANGE positions.park.Z.value',
+    ]);
+    expect(codes(validateMachine(rev3({ origin: point(0, 0) })))).toEqual([
+      'MACHINE_UNKNOWN_FIELD positions',
+    ]);
   });
 });

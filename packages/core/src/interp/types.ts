@@ -45,6 +45,13 @@ export interface TravelFrame {
    */
   readonly pinned: readonly Axis[];
   /**
+   * Axes, not pinned, whose `to` is a WORK position: reached by a work move under some
+   * offsets, its real place that position plus the operator's offset then in force
+   * (unknown). Not the start position, nor a place a move to an unknown home or parking
+   * position left the axis: those are just unknown. Absent: none (older producers).
+   */
+  readonly atWork?: readonly Axis[];
+  /**
    * Per axis, an id for the unknown shift the endpoint carries (its real place is its
    * computed one plus that shift). Two unpinned endpoints with the same id on an axis
    * differ by exactly what their positions say. An absolute work move takes the shift of
