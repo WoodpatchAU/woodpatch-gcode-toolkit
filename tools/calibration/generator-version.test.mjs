@@ -23,6 +23,7 @@ import { generatePlanes, planesRunsTemplate } from './programs-planes.mjs';
 const OUTPUT_HASHES = {
   1: 'd16f2297e9758c0635841bced87e1f207d708d6efa39c2be0e210e6b08ea882c',
   2: '0e11c45744f89bff9f0c16330f498114a6a3c992a57159112f270dfb6c222329',
+  3: '32c90e2f0f7b31a441c5f03e7599c2c26d423b9073197762585b5ba807261763',
 };
 
 const HERE = dirname(fileURLToPath(import.meta.url));
