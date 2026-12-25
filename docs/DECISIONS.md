@@ -2177,6 +2177,15 @@ playground's worker also runs the transforms. So each transform parcel grows it:
 on main, then 36.0 with units, 37.5 with overrides, and 40.2 with arc to line. The page
 budget stays 300 kB.
 
+**Raised again, to 55 kB** (decided 2026-12-26). The worker was 49.2 kB on main. The
+transforms' refusals for lines that may not run, work offset changes and modal spindle
+speed took it to 50.2. Most of that is the text of the refusals, which say what's wrong
+and what to do instead. A budget that gets shorter messages out of safety checks works
+against them, so the budget moves and the messages stay. 55 kB leaves about 5 kB, and a
+whole feature can't slip in unnoticed. **At 55 kB, the transforms move to a worker chunk
+of their own**, loaded when the transform panel is first used and with its own budget.
+The budget isn't raised again.
+
 ## ADR-0038: The playground's transform panel
 
 **Status:** Accepted, 2026-09-28. Parcel 4e-1.
