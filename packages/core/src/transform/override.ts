@@ -65,6 +65,38 @@ function outOfRange(program: Program, letter: string, k: number, errors: Diagnos
       }
 }
 
+/**
+ * Codes whose feed is tied to the spindle speed: tapping (G84, G74, Fanuc's G84.2/G84.3,
+ * LinuxCNC's rigid G33.1) and threading (G33, G76). There F is the pitch times S, so
+ * scaling either alone changes the pitch: the tap strips the thread or breaks. A
+ * controller holds its override knobs at 100% through them, for that reason.
+ */
+const SYNCHRONISED_G = new Set([33, 33.1, 74, 76, 84, 84.2, 84.3]);
+
+/** Refuses an override of `what` in a program with synchronised motion, naming its first line. */
+function synchronised(
+  program: Program,
+  what: 'feed' | 'spindle speed',
+  errors: Diagnostic[],
+): void {
+  for (const line of program.lines)
+    for (const t of line.tokens)
+      if (
+        t.kind === 'word' &&
+        t.letter === 'G' &&
+        t.value?.kind === 'number' &&
+        SYNCHRONISED_G.has(t.value.value)
+      ) {
+        errors.push({
+          severity: 'error',
+          code: 'TRANSFORM_SYNCHRONISED',
+          message: `G${t.value.value} ${t.value.value === 33 || t.value.value === 76 ? 'cuts a thread' : 'taps a hole'}: its feed is the pitch times the spindle speed, so changing the ${what} alone changes the pitch, and the tap or thread is ruined. A controller holds its override at 100% there too. Refusing`,
+          line: line.lineNo,
+        });
+        return;
+      }
+}
+
 const inRange = (n: number, r: LineRange | undefined) => !r || (n >= r.from && n <= r.to);
 const hasFlow = (program: Program) =>
   program.lines.some((l) =>
@@ -138,6 +170,7 @@ export function overrideFeed(
     }
 
   outOfRange(program, 'F', k, errors);
+  synchronised(program, 'feed', errors);
   if (errors.length) return { ok: false, program, diagnostics: errors };
   let inch = false;
   let original: number | null = null; // the program's F, in its own terms
@@ -229,6 +262,7 @@ export function overrideSpindle(
   const k = percent / 100;
   const errors: Diagnostic[] = [];
   outOfRange(program, 'S', k, errors);
+  synchronised(program, 'spindle speed', errors);
   if (errors.length) return { ok: false, program, diagnostics: errors };
   let changed = 0;
   const out: Line[] = [];
