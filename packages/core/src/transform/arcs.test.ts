@@ -336,3 +336,25 @@ describe('arcsToLines', () => {
     expect(r.diagnostics.map((d) => `${d.code}@${d.line}`)).toContain('TRANSFORM_OUT_OF_RANGE@3');
   });
 });
+
+describe('an arc that runs many times', () => {
+  it('converts an arc a loop re-runs unchanged, working its chords out once', () => {
+    // 20,000 runs of about 250 chords each would pass the 4,000,000-line budget if
+    // each run were worked out: kept once, it converts.
+    const src =
+      'G21 G90 G17\nG0 X0 Y0\n#1 = 0\no100 while [#1 LT 20000]\nG2 X10 Y0 I5 J0 F300\nG0 X0 Y0\n#1 = [#1 + 1]\no100 endwhile\nM2\n';
+    const r = arcs(src, { tolerance: 0.0001 });
+    expect(r.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
+    expect(r.ok).toBe(true);
+  }, 60_000);
+
+  it('refuses, before doing it, chord work past the budget', () => {
+    // Incremental, so every run is a different arc: each needs its own chords.
+    const src =
+      'G21 G91 G17\n#1 = 0\no100 while [#1 LT 100000]\nG2 X10 Y0 I5 J0 F300\n#1 = [#1 + 1]\no100 endwhile\nM2\n';
+    const r = arcs(src, { tolerance: 0.0001 });
+    expect(r.ok).toBe(false);
+    expect(r.diagnostics[0]?.code).toBe('TRANSFORM_TOO_LARGE');
+    expect(r.diagnostics[0]?.message).toContain('run so many times');
+  }, 60_000);
+});
