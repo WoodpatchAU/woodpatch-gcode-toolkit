@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import {
   formatLike,
   GENERIC,
+  LINUXCNC,
   interpret,
   MASSO_G3,
   mapOf,
@@ -186,7 +187,9 @@ describe('what a transform leaves alone, and what stops it', () => {
       expect(Math.abs((end?.X ?? 0) - m.a * 1000)).toBeLessThan(0.001);
       expect(Math.abs((end?.Y ?? 0) - m.c * 1000)).toBeLessThan(0.001);
     }
-  });
+    // Each op now runs both programs through the interpreter to check its result: three
+    // ops on 10,000 lines take longer than the default 5 s on a busy machine.
+  }, 30_000);
 
   it('refuses G10 L20 except on Masso, where L20 means something else', () => {
     expect(codes(t('G10 L20 P1 X0\nG1 X1', [{ op: 'translate', x: 1 }]))).toContain(
@@ -375,5 +378,141 @@ describe('values no controller could read are refused', () => {
       ),
       { numRuns: 500 },
     );
+  });
+});
+
+describe('lines that may not run', () => {
+  // A "/" line (where block delete is a switch) or a line a Masso M66 skips may not
+  // run, so a mode it sets is in force afterwards only sometimes.
+  const err = (r: ReturnType<typeof t>) => r.diagnostics.find((d) => d.severity === 'error');
+
+  it('refuses a mode word on a "/" line, naming the line and what to do', () => {
+    for (const [mode, op] of [
+      ['G91', { op: 'translate', x: 5 }],
+      ['G20', { op: 'translate', x: 5 }],
+      ['G90', { op: 'rotate', degrees: 90 }],
+      ['G18', { op: 'mirror', axis: 'x' }],
+      ['G90.1', { op: 'scale', x: 2 }],
+    ] as const) {
+      const src = `G21 G90 G17\nG0 X0 Y0\n/${mode}\nG1 X10 Y0 F100\nG1 X20 Y5\nM2\n`;
+      const r = t(src, [op]);
+      expect(r.ok, mode).toBe(false);
+      expect(r.text).toBe(src);
+      expect(err(r)?.code).toBe('TRANSFORM_CONTROL_FLOW');
+      expect(err(r)?.line).toBe(3);
+      expect(err(r)?.message).toContain(`sets ${mode}`);
+      expect(err(r)?.message).toContain('Take the "/" off this line');
+    }
+  });
+
+  it('refuses a motion word on a "/" line only when a later line relies on it, and it maps differently', () => {
+    const op: GeometricOp = { op: 'rotate', degrees: 30 };
+    // The X Y I J line arcs or cuts straight, depending on the switch.
+    const arc = t('G21 G90 G17\nG0 X0 Y0\nG1 X1 Y0 F100\n/G2\nX10 Y0 I5 J0\nM2\n', [op]);
+    expect(arc.ok).toBe(false);
+    expect(arc.diagnostics.find((d) => d.severity === 'error')?.message).toContain('sets G2');
+    // G0 and G1 map alike, so which one runs doesn't change the result.
+    expect(t('G21 G90\nG0 X0 Y0\nG1 X1 Y0 F100\n/G0\nX10 Y0\nM2\n', [op]).ok).toBe(true);
+    // Nothing after it relies on it.
+    expect(t('G21 G90\nG0 X0 Y0\n/G2\nG1 X10 Y0 F100\nM2\n', [op]).ok).toBe(true);
+  });
+
+  it('also on LinuxCNC, whose block delete is a switch too', () => {
+    expect(t('G90\n/G91\nG1 X1 F1\n', [{ op: 'translate', x: 1 }], LINUXCNC).ok).toBe(false);
+  });
+
+  it('doesn\'t refuse a feed, spindle or tool word on a "/" line: the geometry doesn\'t change', () => {
+    const r = t('G21 G90\nG0 X0 Y0\n/F200 S12000 M3\n/T2 M6\nG1 X10 Y5 F100\nM2\n', [
+      { op: 'translate', x: 5 },
+    ]);
+    expect(r.ok).toBe(true);
+    expect(r.text).toBe('G21 G90\nG0 X5 Y0\n/F200 S12000 M3\n/T2 M6\nG1 X15 Y5 F100\nM2\n');
+  });
+
+  it('moves a "/" line that only moves, and checks it with block delete on and off', () => {
+    const r = t('G21 G90\nG0 X0 Y0\n/G1 X3 Y4 F100\nG1 X10 Y5\nM2\n', [
+      { op: 'rotate', degrees: 90 },
+    ]);
+    expect(r.ok).toBe(true);
+    expect(r.text).toBe('G21 G90\nG0 X0 Y0\n/G1 X-4 Y3 F100\nG1 X-5 Y10\nM2\n');
+  });
+
+  it('refuses a rotation that needs a position a "/" line may or may not have set', () => {
+    const r = t('G21 G90\nG0 X0 Y0\n/G1 Y4 F100\nG1 X10\nM2\n', [{ op: 'rotate', degrees: 30 }]);
+    expect(r.ok).toBe(false);
+    expect(err(r)?.code).toBe('TRANSFORM_UNKNOWN_POSITION');
+    expect(err(r)?.line).toBe(4);
+    expect(err(r)?.message).toContain('whether line 3 ran');
+    // Given explicitly, it's fine.
+    expect(
+      t('G21 G90\nG0 X0 Y0\n/G1 Y4 F100\nG1 X10 Y0\nM2\n', [{ op: 'rotate', degrees: 30 }]).ok,
+    ).toBe(true);
+  });
+
+  it('runs "/" lines on the Masso, which always does (test T7), so nothing is refused', () => {
+    const r = t(
+      'G21 G90\nG0 X0 Y0\n/G91\nG1 X10 F100\nM2\n',
+      [{ op: 'translate', x: 5 }],
+      MASSO_G3,
+    );
+    expect(r.ok).toBe(true);
+    expect(r.text).toBe('G21 G90\nG0 X5 Y0\n/G91\nG1 X10 F100\nM2\n'); // X10 is incremental there
+  });
+
+  it('refuses a mode word in the lines a Masso M66 skips', () => {
+    const src = 'G21 G90\nG0 X0 Y0\nM66 P0 L3 Q5 S1\nG91\nG1 X10 F100\nM2\n';
+    const r = t(src, [{ op: 'translate', x: 5 }], MASSO_G3);
+    expect(r.ok).toBe(false);
+    expect(err(r)?.line).toBe(4);
+    expect(err(r)?.message).toContain('M66 at line 3 skips this line');
+    // After the range, it's a mode like any other.
+    expect(
+      t(
+        'G21 G90\nG0 X0 Y0\nM66 P0 L3 Q5 S1\nG4 P1\nG91\nG1 X10 F100\nM2\n',
+        [{ op: 'translate', x: 5 }],
+        MASSO_G3,
+      ).ok,
+    ).toBe(true);
+  });
+
+  it('refuses an M66 whose S is no count of lines', () => {
+    const r = t('G21 G90\nM66 P0 L3 Q5 S1.5\nG1 X1 F100\n', [{ op: 'translate', x: 5 }], MASSO_G3);
+    expect(r.ok).toBe(false);
+    expect(err(r)?.message).toContain("isn't a whole number of lines");
+  });
+
+  it('refuses rounding it cannot carry, in one of several M66 ranges', () => {
+    const src =
+      'G21 G90\nG0 X0 Y0\nG91\nM66 P0 L3 Q5 S1\nG1 X0.1 F100\nM66 P1 L3 Q5 S1\nG1 X0.1\nM2\n';
+    expect(t(src, [{ op: 'rotate', degrees: 30 }], MASSO_G3).ok).toBe(false);
+    // A mirror converts exactly, so nothing needs carrying.
+    expect(t(src, [{ op: 'mirror', axis: 'x' }], MASSO_G3).ok).toBe(true);
+  });
+});
+
+describe('the check of every result against the original, by running both', () => {
+  it("catches a result whose moves don't land where the map puts them", async () => {
+    const { checkMapped } = await import('./check.js');
+    const { skipsOf } = await import('./skips.js');
+    const original = parse('G21 G90\nG0 X0 Y0\nG1 X10 Y5 F100\nG1 X20 Y5\nM2\n');
+    const wrong = parse('G21 G90\nG0 X1 Y0\nG1 X11 Y5 F100\nG1 X20 Y5\nM2\n'); // line 4 not moved
+    const m = mapOf({ op: 'translate', x: 1 });
+    const c = checkMapped(original, wrong, m, GENERIC, skipsOf(original, GENERIC), new Map());
+    expect(c.errors.map((e) => [e.code, e.line])).toEqual([['TRANSFORM_RUN_DIFFERS', 4]]);
+    const right = parse('G21 G90\nG0 X1 Y0\nG1 X11 Y5 F100\nG1 X21 Y5\nM2\n');
+    expect(
+      checkMapped(original, right, m, GENERIC, skipsOf(original, GENERIC), new Map()).errors,
+    ).toEqual([]);
+  });
+
+  it('compares every move, not only where the program ends', async () => {
+    const { checkMapped } = await import('./check.js');
+    const { skipsOf } = await import('./skips.js');
+    const original = parse('G21 G90\nG0 X0 Y0\nG1 X10 F100\nG1 X20\nM2\n');
+    // The middle move is wrong, the end is right.
+    const wrong = parse('G21 G90\nG0 X0 Y0\nG1 X12 F100\nG1 X20\nM2\n');
+    const m = mapOf({ op: 'translate' });
+    const c = checkMapped(original, wrong, m, GENERIC, skipsOf(original, GENERIC), new Map());
+    expect(c.errors.map((e) => e.line)).toEqual([3]);
   });
 });
