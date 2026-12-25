@@ -12,10 +12,10 @@ mirror, scale, unit conversion, feed override) while leaving untouched lines
 byte-for-byte identical.
 
 > **Status: early development, not yet released.** The core (parser, interpreter,
-> diagnostics, and the translate, rotate, mirror and scale transforms), the viewer, the
-> editor mode and the Svelte components work, and the playground puts them together.
-> Nothing is published to npm yet, and the APIs may still change. Unit conversion, feed
-> override, the time estimator, the server and the machine database are still to come.
+> diagnostics, the transforms, and the machining-time estimator), the viewer, the editor
+> mode, the Svelte components, the estimate server and the machine record format work,
+> and the playground puts the first four together. Nothing is published to npm yet, the
+> server isn't deployed anywhere yet, and the APIs may still change.
 
 ## Acknowledgements
 
@@ -42,14 +42,14 @@ are kept exactly as upstream left them.
 
 | Path                 | What                                                                                                                                                                                                 |
 | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `packages/core`      | `@woodpatch/gcode-core`: parser, interpreter, diagnostics, transforms (no deps); estimator to come                                                                                                   |
+| `packages/core`      | `@woodpatch/gcode-core`: parser, interpreter, diagnostics, transforms, time estimator (no deps)                                                                                                      |
 | `packages/viewer`    | `@woodpatch/gcode-viewer`: 3D/2D path view (three.js)                                                                                                                                                |
 | `packages/editor`    | `@woodpatch/gcode-editor`: CodeMirror 6 G-code mode, with diagnostics                                                                                                                                |
 | `packages/svelte`    | `@woodpatch/gcode-svelte`: Svelte 5 components, shipped as source                                                                                                                                    |
-| `packages/server`    | `@woodpatch/gcode-server`: HTTP analyse/transform/estimate _(placeholder)_                                                                                                                           |
-| `packages/db-schema` | `@woodpatch/gcode-db`: machine/tool/material schema _(placeholder)_                                                                                                                                  |
+| `packages/server`    | `@woodpatch/gcode-server`: the machining-time estimate service: request contract, worker pool                                                                                                        |
+| `packages/db-schema` | `@woodpatch/gcode-db`: the machine record format and its JSON Schema                                                                                                                                 |
 | `apps/playground`    | The playground: open a file, see its path and diagnostics, measure it, place the stock, transform it                                                                                                 |
-| `tools/`             | Dev tooling: the legacy-parser harness, golden generator, benchmarks and licence generator                                                                                                           |
+| `tools/`             | Dev tooling: the legacy-parser harness, golden generator, benchmarks, licence generator and calibration tools                                                                                        |
 | `legacy/`            | Upstream webgcode, parked: not built, linted or shipped                                                                                                                                              |
 | `fixtures/`          | Test corpus and characterisation goldens ([`fixtures/README.md`](fixtures/README.md))                                                                                                                |
 | `docs/`              | [`DECISIONS.md`](docs/DECISIONS.md) (decision records), [`ANALYSIS.md`](docs/ANALYSIS.md) (how upstream behaves), [`legacy-libraries.md`](docs/legacy-libraries.md) (licences of vendored libraries) |
