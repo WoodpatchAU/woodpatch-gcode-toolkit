@@ -45,9 +45,9 @@ export interface TravelFrame {
    */
   readonly pinned: readonly Axis[];
   /**
-   * Axes, not pinned, whose `to` is a WORK position: its real place is `to - offset`
-   * plus the operator's own offset (unknown), as for an absolute move under the offsets
-   * in force. Not the start position, nor a place a move to an unknown home or parking
+   * Axes, not pinned, whose `to` is a WORK position: reached by a work move under some
+   * offsets, its real place that position plus the operator's offset then in force
+   * (unknown). Not the start position, nor a place a move to an unknown home or parking
    * position left the axis: those are just unknown. Absent: none (older producers).
    */
   readonly atWork?: readonly Axis[];

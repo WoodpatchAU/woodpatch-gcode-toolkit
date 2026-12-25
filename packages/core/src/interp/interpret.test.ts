@@ -587,11 +587,14 @@ describe('TravelFrame.atWork: which ends are at a work position', () => {
     expect(frames('G21 G90\nG0 X10 Y10 Z5\nG28\nM30').at(-1)).toEqual([]);
   });
 
-  it('a coordinate system change leaves an axis at work only once it moves under the new one', () => {
-    expect(frames('G21 G90 G54\nG0 X10 Y10 Z5\nG55\nG0 X1\nG0 Y1 Z1\nM30')).toEqual([
+  it('an axis stays at work across a coordinate system change: a work position of the old one', () => {
+    expect(frames('G21 G90 G54\nG0 X10 Y10 Z5\nG55\nG0 X1\nG28\nG0 Y1\nM30')).toEqual([
       ['X', 'Y', 'Z'],
-      ['X'],
       ['X', 'Y', 'Z'],
+      // G28 moves Z first, then X and Y, each to a home nobody gave.
+      ['X', 'Y'],
+      [],
+      ['Y'],
     ]);
   });
 });
