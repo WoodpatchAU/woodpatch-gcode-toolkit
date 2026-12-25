@@ -135,3 +135,13 @@ export function describeOp(op: TransformOp): string {
       return JSON.stringify(op);
   }
 }
+
+/**
+ * The units-assumed warning, for the status line beside the result: a program that
+ * never says G20 or G21 was read in assumed units, and the user should see that where
+ * they look first, not only in the list of messages.
+ */
+export function unitsNote(diagnostics: readonly { code: string; message: string }[]): string {
+  const d = diagnostics.find((x) => x.code === 'TRANSFORM_UNITS_ASSUMED');
+  return d ? ` ⚠ ${d.message}` : '';
+}
