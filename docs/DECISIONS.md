@@ -1990,6 +1990,34 @@ random G91 programs without drift, and each of the review's probes is a unit tes
 within 1 µm. 39 of the 47 fixtures convert (38 to inches: see the seventh review). The rest are refused: for expressions,
 for G87/G88, or for an exponent's E word. The run-time mode guard refuses none of them.
 
+**Amended 2026-12-26: where a G91 run of canned cycles began.** The follow-up noted in the
+tenth review.
+
+- **The interpreter reports whether a run of canned cycles is open** (`ModalState`
+  `cycleSeriesOpen`, through `onBlock` as each line starts). A cycle line opens one; only a
+  line that runs another motion (G0–G3, G80, G38.x) ends it. A comment, a blank line, a
+  line with only F or S, a dwell and G10/G28/G30/G52/G92 don't (LinuxCNC 2.9
+  `convert_motion` and `enhance_block`).
+- **The conversion tracks the open run in the text, and the run decides:** on a G91 cycle
+  line, a text that disagrees with the run refuses the line, like units, distance mode
+  and the retract mode.
+- **A G91 cycle's R takes the carry as it stood where the run began,** since R is measured
+  from there, not from where the line starts. A line ends at the R level (G99, or G98 with
+  R above the start) with the carry R left; one that returns to where the run began, with
+  the carry from there. A repeat count steps X and Y each time, but R counts once.
+- **Refused:** a G91 cycle whose run includes a cycle line that may not run (block delete
+  where it's a switch, or an M66 range), where the start's carry matters; a G91 cycle
+  outside the XY plane (not modelled: LinuxCNC measures it along another axis); and a G91
+  cycle reusing an R given under G90.
+- **The M66 gate is scoped to the run:** a motion code inside a range is refused when a
+  run is open or the line opens one, and a cycle's R when it restates one, while a G91
+  cycle follows. An arc's R, a G90 cycle's R with no G91 cycle after it, and a motion code
+  before any run now convert. With subprograms or loops the text can't tell which run is
+  open, so the file-wide rule stays there.
+- **Measured:** 200 programs with a restated G91 R inside each run (random R, K=100, both
+  directions, G98 and G99): 61 were refused before, and the worst accepted was 1.94 µm;
+  now none are refused, and the worst is 1.0 µm.
+
 ## ADR-0035: Whole-job checks
 
 **Status:** Accepted, 2026-09-28. Operator request.
