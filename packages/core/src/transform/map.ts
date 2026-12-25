@@ -109,8 +109,6 @@ export interface AffineMap {
   readonly axisAligned: boolean;
 }
 
-/** Why an op can't be applied, or null if it can. Every field is checked: an op with a
- *  missing or misspelt field is refused, never read as zero (review of toolkit #33). */
 /**
  * The smallest chord tolerance, mm: 0.1 µm, far below any machine's resolution. Below
  * it the written numbers would need more decimals than can be formatted (a tolerance
@@ -118,6 +116,8 @@ export interface AffineMap {
  */
 export const MIN_ARC_TOLERANCE = 0.0001;
 
+/** Why an op can't be applied, or null if it can. Every field is checked: an op with a
+ *  missing or misspelt field is refused, never read as zero (review of toolkit #33). */
 export function invalidOp(op: TransformOp): string | null {
   const o = op as unknown as Record<string, unknown>;
   const num = (v: unknown) => typeof v === 'number' && Number.isFinite(v);

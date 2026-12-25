@@ -343,6 +343,11 @@ export function checkPlanesProgram(s, p, gcode) {
       st.kind === 'arc' ||
       Math.abs(st.to.X - st.from.X) > eps ||
       Math.abs(st.to.Y - st.from.Y) > eps;
+    // X and Y are never machine positions: P100's X and Y zero is set where the tool
+    // stands under G54, so every X/Y move is between work positions the program relates,
+    // and the estimate doesn't hang on where G54's X/Y zero is (ADR-0056).
+    if (st.frame?.pinned.some((a) => a === 'X' || a === 'Y'))
+      problems.push(`line ${st.line}: X or Y moves to a machine position (G53 is for Z only)`);
     if (!paused) {
       // Before the check: only the G53 retract and the XY move at the safe height.
       if (movesZ && !(st.kind === 'linear' && st.frame?.pinned.includes('Z')))
