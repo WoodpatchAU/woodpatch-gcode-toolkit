@@ -1159,6 +1159,31 @@ describe('units: where a G91 run of canned cycles began (deferred from the revie
     expect(codes(p)).toContain('TRANSFORM_UNSUPPORTED_CODE');
   });
 
+  it('G20/G21 changing inside runs converts, K=100, both ways (a line already in the target units keeps its own R)', () => {
+    // Each run's second line is in the other units, so converting one way it is already
+    // in the target's and is left as written: its R must still be the run's last R.
+    const mixed = (seed: number, from: 'mm' | 'inch', retract: 'G98' | 'G99') => {
+      const r = rng(seed);
+      const mm = from === 'mm';
+      const [own, other] = mm ? ['G21', 'G20'] : ['G20', 'G21'];
+      const len = (x: number, inMm: boolean) => (inMm ? x.toFixed(3) : (x / 25.4).toFixed(4));
+      let src = `${own} G90 G17 G94\nG0 X0 Y0 Z${mm ? 200 : 8}\nG1 F${mm ? 100 : 4}\nG91 ${retract}\n`;
+      for (let i = 0; i < 100; i++) {
+        const [r1, r2, z] = [0.01 + r() * 2, 0.01 + r() * 2, 3 + r() * 2];
+        src += `G81 X0 Z-${len(z, mm)} R${len(r1, mm)}\n${other}\nX0 R${len(r2, !mm)}\n${own}\nG80\nG1 Z-${len(r() * 0.5, mm)}\n`;
+      }
+      return `${src}G90\nM2\n`;
+    };
+    for (const from of ['mm', 'inch'] as const)
+      for (const retract of ['G99', 'G98'] as const)
+        for (let seed = 1; seed <= 10; seed++) {
+          const src = mixed(seed, from, retract);
+          const r = u(src, from === 'mm' ? 'inch' : 'mm', from, LINUXCNC);
+          expect(r.ok, `${from} ${retract} seed ${seed}: ${r.diagnostics[0]?.message}`).toBe(true);
+          expect(worst(src, r.text, LINUXCNC)).toBeLessThan(0.002);
+        }
+  });
+
   it('G20/G21 changing inside a run is converted from each line’s own units, or refused, never wrong', () => {
     const src =
       'G21 G90 G17 G94\nG0 X0 Y0 Z40\nG1 F100\nG91 G99 G81 X0 Z-1 R0.7371\nG20\nX0 R0.0201\nG21\nG80\nG90\nM2';
@@ -1214,6 +1239,22 @@ describe('units: where a G91 run of canned cycles began (deferred from the revie
     const r = u(src, 'inch', 'mm', LINUXCNC);
     expect(r.ok).toBe(false);
     expect(codes(r)).toContain('TRANSFORM_CONTROL_FLOW');
+  });
+
+  it('a block-deletable G91 cycle line without R: refused when where it ends was rounded differently, converted when not', () => {
+    // The run is opened by a line that always runs, so where it ends is rounded on that
+    // chain; the "/" line keeps a chain of its own and must not count it again.
+    const src = (before: string, r: string) =>
+      `G21 G90 G17 G94\nG0 X0 Y0 Z40\nG1 F100\nG91 G99\n${before}G81 X0 Z-1.27 R${r}\n/X1.27\nG80\nG90\nM2`;
+    const bad = u(src('G1 Z-0.1\n', '0.7371'), 'inch', 'mm', LINUXCNC);
+    expect(bad.ok).toBe(false);
+    expect(bad.diagnostics[0]).toMatchObject({ code: 'TRANSFORM_CONTROL_FLOW', line: 7 });
+    // Nothing rounded before the run and an exact R: the "/" line changes no chain.
+    const fine = src('', '0.254');
+    const r = u(fine, 'inch', 'mm', LINUXCNC);
+    expect(r.ok, r.diagnostics[0]?.message).toBe(true);
+    // Masso ignores "/": the line always runs, so it's an ordinary run.
+    expect(u(src('G1 Z-0.1\n', '0.7371'), 'inch', 'mm', MASSO_G3).ok).toBe(true);
   });
 
   it('where the run disagrees with the text (a subroutine ends the run), the line is refused', () => {

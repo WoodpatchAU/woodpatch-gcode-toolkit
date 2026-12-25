@@ -2007,8 +2007,12 @@ tenth review.
   the carry from there. A repeat count steps X and Y each time, but R counts once.
 - **Refused:** a G91 cycle whose run includes a cycle line that may not run (block delete
   where it's a switch, or an M66 range), where the start's carry matters; a G91 cycle
-  outside the XY plane (not modelled: LinuxCNC measures it along another axis); and a G91
-  cycle reusing an R given under G90.
+  outside the XY plane (not modelled: LinuxCNC measures it along another axis); a G91
+  cycle reusing an R given under G90; and a G91 cycle line that may not run whose end
+  level was rounded differently from its own chain (the level was rounded on the chain
+  that opened the run, so writing it there would count it twice).
+- **A cycle line already in the target's units** is written as it is: its R is still the
+  run's last, ending exactly R from where the run began.
 - **The M66 gate is scoped to the run:** a motion code inside a range is refused when a
   run is open or the line opens one, and a cycle's R when it restates one, while a G91
   cycle follows. An arc's R, a G90 cycle's R with no G91 cycle after it, and a motion code

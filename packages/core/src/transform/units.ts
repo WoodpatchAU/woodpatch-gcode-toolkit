@@ -751,7 +751,12 @@ export function convertUnits(
         );
         continue;
       }
-      if (f === 1) continue;
+      if (f === 1) {
+        // Already in the target's units, so written as it is, with no rounding: still the
+        // run's last R, ending where the run began plus exactly R.
+        if (fromSeries) stickyR = { above: w.value.value > 0, endCarry: seriesCarry };
+        continue;
+      }
       const src = line.text.slice(w.value.span.start, w.value.span.end);
       const exact = w.value.value * f;
       // An incremental word absorbs the rounding carried along its axis, so a long G91
@@ -830,8 +835,21 @@ export function convertUnits(
           'TRANSFORM_UNSUPPORTED_WORD',
           "This G91 canned cycle reuses an R that was given under G90, so where it ends can't be told from the text. Refusing",
         );
-      else if (stickyR !== null && (retractToR || stickyR.above)) carry.Z = stickyR.endCarry;
-      else carry.Z = seriesCarry;
+      else {
+        const end =
+          stickyR !== null && (retractToR || stickyR.above) ? stickyR.endCarry : seriesCarry;
+        // A line that may not run keeps its rounding in a chain of its own, while where it
+        // ends was rounded on the chain that opened the run. Writing that here would count
+        // it twice; it's harmless only when it leaves the chain as it was. Otherwise where
+        // the run is depends on whether the line runs (block delete or the M66 input).
+        if (!skippable) carry.Z = end;
+        else if (Math.abs(end - carry.Z) > 1e-9)
+          error(
+            n,
+            'TRANSFORM_CONTROL_FLOW',
+            'This G91 canned cycle line may not run (block delete or an M66 range), and the level it ends at was rounded differently from where it starts, so where the program carries on depends on the switch or the input. Refusing',
+          );
+      }
     }
     // LinuxCNC 2.9 convert_motion: a line that runs a motion other than a cycle ends the
     // run; a cycle line opens or continues it; any other line leaves it (ADR-0020).
