@@ -167,12 +167,21 @@ export function overrideFeed(
         "The preview's run stopped before the end, so which later lines are plunges or cuts is unknown: an override limited to plunges, cuts or lines can't be applied. A plain override of every feed works",
       line: 0,
     });
-  // The walker tracks F in text order. Where "/" is an operator's switch, a block-
-  // deletable line that feeds or sets the feed may not run, and the F in force after
-  // it then differs from the one tracked (as the second review of #37 found for units).
-  if (selective && dialect.interpreter.blockDelete === 'switch')
-    for (const line of program.lines) {
-      if (!line.tokens.some((t) => t.kind === 'block-delete')) continue;
+  // The walker tracks F in text order. A line that may not run (a "/" line where block
+  // delete is a switch, or one a Masso M66 skips) and feeds or sets the feed leaves a
+  // different F in force after it when it doesn't run (as the second review of #37
+  // found for units), so a selective override can't be right both ways.
+  const skips = selective ? skipsOf(program, dialect) : null;
+  if (skips) {
+    for (const u of skips.unclear)
+      errors.push({
+        severity: 'error',
+        code: 'TRANSFORM_CONTROL_FLOW',
+        message: u.message,
+        line: (program.lines[u.index] as Line).lineNo,
+      });
+    program.lines.forEach((line, i) => {
+      if (!skips.mayNotRun(i)) return;
       const feedWord = line.tokens.some(
         (t) =>
           t.kind === 'word' &&
@@ -181,15 +190,25 @@ export function overrideFeed(
               t.value?.kind === 'number' &&
               [93, 94, 95].includes(t.value.value))),
       );
-      if (feedWord || moves.has(line.lineNo))
-        errors.push({
-          severity: 'error',
-          code: 'TRANSFORM_BLOCK_DELETE',
-          message:
-            'This block-deletable ("/") line feeds or sets the feed, and whether it runs is the block-delete switch: the feed in force after it depends on that, so an override limited to plunges, cuts or lines can\'t be right both ways. A plain override of every feed works',
-          line: line.lineNo,
-        });
-    }
+      if (!feedWord && !moves.has(line.lineNo)) return;
+      errors.push(
+        skips.deletable(i)
+          ? {
+              severity: 'error',
+              code: 'TRANSFORM_BLOCK_DELETE',
+              message:
+                'This block-deletable ("/") line feeds or sets the feed, and whether it runs is the block-delete switch: the feed in force after it depends on that, so an override limited to plunges, cuts or lines can\'t be right both ways. A plain override of every feed works',
+              line: line.lineNo,
+            }
+          : {
+              severity: 'error',
+              code: 'TRANSFORM_CONTROL_FLOW',
+              message: `M66 at line ${(program.lines[skips.skippedBy[i] as number] as Line).lineNo} skips this line when its input condition is met, and it feeds or sets the feed: the feed in force after it depends on the input, so an override limited to plunges, cuts or lines can't be right both ways. A plain override of every feed works`,
+              line: line.lineNo,
+            },
+      );
+    });
+  }
 
   outOfRange(program, 'F', k, errors);
   synchronised(program, 'feed', errors);
