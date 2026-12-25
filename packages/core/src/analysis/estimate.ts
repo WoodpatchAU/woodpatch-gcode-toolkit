@@ -96,9 +96,9 @@ export type UnknownReason =
   | 'WAIT_FOR_INPUT'
   | 'AXIS_NOT_DESCRIBED'
   /**
-   * A move between positions in different frames whose distance isn't known: a work
-   * position and a machine one (G53, a home or parking position) with no assumed work
-   * offset, a coordinate system change between them, or a parking position not known.
+   * A move whose distance isn't known: between a work position and a machine one (G53,
+   * a home or parking position) with no assumed work offset, to or from a position the
+   * interpreter lost track of (an unknown home), or to a parking position not known.
    */
   | 'POSITION_UNKNOWN';
 
@@ -377,6 +377,8 @@ export function estimateTime(
 
   // The end of the last move: where the next one starts, in what frame (null: the start).
   let last: { frame: TravelFrame | undefined; offset: Position } | null = null;
+  /** Per axis, the work offset in force when the axis last arrived where it is. */
+  const arrival: Record<Axis, number> = { X: 0, Y: 0, Z: 0, A: 0, B: 0, C: 0 };
   const assumedAxes = new Set<Axis>();
   let assumedMoves = 0;
 
@@ -384,7 +386,19 @@ export function estimateTime(
     switch (step.kind) {
       case 'linear':
       case 'arc': {
-        const placed = place(step, last, machine.assumedWorkOffset, assumedAxes);
+        const placed = place(step, last, arrival, machine.assumedWorkOffset, assumedAxes);
+        for (const a of AXES) {
+          const s0 = last?.frame;
+          const s1 = step.frame;
+          if (
+            step.to[a] !== step.from[a] ||
+            !s0 ||
+            !s1 ||
+            s0.ids[a] !== s1.ids[a] ||
+            s0.pinned.includes(a) !== s1.pinned.includes(a)
+          )
+            arrival[a] = step.offset[a];
+        }
         last = { frame: step.frame, offset: step.offset };
         if (placed === null) {
           unknown(step, 'POSITION_UNKNOWN');
@@ -511,7 +525,9 @@ export function estimateTime(
 /**
  * A move as the estimate times it, or null when its length isn't known. Its ends are
  * compared axis by axis in the frames the interpreter stamped (TravelFrame):
- * - both pinned (machine positions), or neither and in the same work frame: as written;
+ * - both pinned (machine positions), or both work positions (in any work frame: a
+ *   coordinate system change between them is timed with the program's own offsets): as
+ *   written;
  * - from the start position (frame id 0): as written, the start being where the
  *   program's numbers put it, as always;
  * - otherwise the distance depends on an offset this estimate doesn't know. With an
@@ -522,6 +538,7 @@ export function estimateTime(
 function place(
   step: Extract<Step, { kind: 'linear' | 'arc' }>,
   last: { frame: TravelFrame | undefined; offset: Position } | null,
+  arrival: Readonly<Record<Axis, number>>,
   assumed: EstimateMachine['assumedWorkOffset'],
   assumedAxes: Set<Axis>,
 ): Extract<Step, { kind: 'linear' | 'arc' }> | null {
@@ -535,7 +552,13 @@ function place(
     const p1 = end.pinned.includes(a);
     if (p0 && p1) continue;
     if (!p0 && (start ? start.ids[a] : 0) === 0) continue; // from the start position
-    if (!p0 && !p1 && start && start.work[a] === end.work[a]) continue;
+    if (!p0 && !p1 && start) {
+      // Two work positions: timed with the program's own offsets, even across a
+      // coordinate system change (as always). One the interpreter lost track of (an
+      // unknown home) is unknown, unless the axis hasn't moved since.
+      if (start.work[a] === end.work[a]) continue;
+      if (start.atWork?.includes(a) && end.atWork?.includes(a)) continue;
+    }
     apart.push(a);
   }
   if (apart.length === 0) return step;
@@ -547,7 +570,7 @@ function place(
     if (v === undefined) return null;
     const at = (f: TravelFrame, p: Position, offset: Position): number | null =>
       f.pinned.includes(a) ? p[a] : f.atWork?.includes(a) ? p[a] - offset[a] + v : null;
-    const f0 = at(start, step.from, last.offset);
+    const f0 = at(start, step.from, arrival);
     const f1 = at(end, step.to, step.offset);
     if (f0 === null || f1 === null) return null;
     from[a] = f0;

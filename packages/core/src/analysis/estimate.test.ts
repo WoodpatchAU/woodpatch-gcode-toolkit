@@ -765,3 +765,31 @@ describe('moves between work and machine positions (POSITION_UNKNOWN, assumedWor
     );
   });
 });
+
+describe('moves between work frames', () => {
+  it('a coordinate system change between two work positions is timed as written, as before', () => {
+    const src = 'G21 G90 G54\nG0 X10 Y10 Z5\nG1 Z-1 F600\nG55\nG1 X40 F1200\nG54\nG0 Z5\nM30';
+    const r = est(src, MACHINE, { dialect: MASSO_G3 });
+    expect(r.complete).toBe(true);
+    expect(r.workOffsetAssumed).toBe(false);
+  });
+
+  it('an extended offset set from the active one (G10 L20.1), then selected: complete', () => {
+    const src = [
+      'G21 G90 G17 G94 G54',
+      'G53 G0 Z-10',
+      'G0 X0 Y0',
+      'G10 L20.1 P100 X0 Y0',
+      'G10 L20 P100 Z-10',
+      'G54.1 P100',
+      'G1 X20 Y5 Z-3 F900',
+      'G53 G0 Z-10',
+      'G17 G54',
+      'G0 X10 Y10',
+      'M30',
+    ].join('\n');
+    const r = est(src, MACHINE, { dialect: MASSO_G3 });
+    expect(r.unknowns).toEqual([]);
+    expect(r.complete).toBe(true);
+  });
+});
