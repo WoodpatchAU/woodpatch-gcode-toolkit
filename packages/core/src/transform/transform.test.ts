@@ -649,6 +649,13 @@ describe('a program that never states its units', () => {
     expect(inch.ok).toBe(true);
     expect(inch.text).toBe('G90\nG0 X2 Y1\nG1 X3 F10\nM2\n');
     expect(warned(inch)).toBe(true);
+    // The warning says what was assumed and what to do if that's wrong.
+    const say = (r: typeof mm) =>
+      r.diagnostics.find((d) => d.code === 'TRANSFORM_UNITS_ASSUMED')?.message ?? '';
+    expect(say(mm)).toContain('assumed to be millimetres');
+    expect(say(mm)).toContain('put G20 at its top and transform it again');
+    expect(say(inch)).toContain('assumed to be inches');
+    expect(say(inch)).toContain('put G21 at its top');
   });
 
   it('a rotation, mirror or scale about the origin needs no units, and no warning', () => {

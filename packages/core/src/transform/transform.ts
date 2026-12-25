@@ -899,7 +899,7 @@ function applyOne(program: Program, op: GeometricOp, dialect: Dialect) {
           {
             severity: 'warning',
             code: 'TRANSFORM_UNITS_ASSUMED',
-            message: `The program moved before it stated its units: the ${op.op === 'translate' ? 'move' : 'point'} was written in ${assume === 'inch' ? 'inches' : 'millimetres'} (assumed). Check the original was meant that way, or give its units`,
+            message: `The program moves before it says G20 or G21, so its units were assumed to be ${assume === 'inch' ? 'inches' : 'millimetres'}, and the ${op.op === 'translate' ? 'move' : 'point'} was written in them. If the original is in ${assume === 'inch' ? 'millimetres' : 'inches'}, put ${assume === 'inch' ? 'G21' : 'G20'} at its top and transform it again`,
             line: 0,
           },
         ]
