@@ -47,21 +47,15 @@ export function checkMapped(
   const warnings: Diagnostic[] = [];
   const deletable = original.lines.some((_, i) => skips.deletable(i));
   let refused = 0;
+  /** Where the ORIGINAL stops in the preview, per switch position: said once, at the end. */
+  const stops: { blockDelete: boolean; line: number; message: string | undefined }[] = [];
   for (const blockDelete of deletable ? [false, true] : [false]) {
     const was = interpret(original, { dialect, blockDelete });
     const now = interpret(result, { dialect, blockDelete });
     if (!was.completed) {
-      // The original already stops in the preview: only what ran can be compared. Said
-      // once, for the default switch (or the only run).
-      if (blockDelete || !deletable) {
-        const why = [...was.diagnostics].reverse().find((d) => d.severity === 'error');
-        warnings.push({
-          severity: 'warning',
-          code: 'TRANSFORM_UNCHECKED',
-          message: `The preview stops at line ${why?.line ?? '?'}${why ? ` (${why.message})` : ''}, so the lines after it weren't checked by running the transformed program`,
-          line: why?.line ?? 0,
-        });
-      }
+      // The original already stops in the preview: only what it ran can be compared.
+      const why = [...was.diagnostics].reverse().find((d) => d.severity === 'error');
+      stops.push({ blockDelete, line: why?.line ?? 0, message: why?.message });
     } else if (!now.completed) {
       const why = [...now.diagnostics].reverse().find((d) => d.severity === 'error');
       errors.push({
@@ -74,10 +68,11 @@ export function checkMapped(
     }
     // The two runs side by side: the transform adds and removes no line, so each step of
     // the result is the original's step at the same place. Where the original stopped,
-    // only what it ran is compared.
+    // every move it ran is compared, so a result that stops sooner is refused; moves the
+    // result runs past that point have nothing to be compared with (the warning says so).
     const sa = was.steps.filter((st) => !st.file);
     const sb = now.steps.filter((st) => !st.file);
-    const len = was.completed ? Math.max(sa.length, sb.length) : Math.min(sa.length, sb.length);
+    const len = was.completed ? Math.max(sa.length, sb.length) : sa.length;
     let lastLine = -1;
     for (let i = 0; i < len; i++) {
       const s = sa[i];
@@ -101,15 +96,34 @@ export function checkMapped(
       refused++;
       // Out of step, every later pair differs: one error says it.
       const outOfStep = !s || !t || s.line !== t.line;
+      // An R-format arc near a half circle is ill-conditioned: half a micrometre at its
+      // end moves its centre by about √(2·R·0.0005), 0.1 mm at R10. Then the honest
+      // refusal must say what to do about it.
+      const rArc =
+        s?.kind === 'arc' &&
+        (original.lines[n - 1]?.tokens ?? []).some((t) => t.kind === 'word' && t.letter === 'R');
       if (refused <= MAX_ERRORS)
         errors.push({
           severity: 'error',
           code: 'TRANSFORM_RUN_DIFFERS',
-          message: `Once transformed, this line runs differently from the original${blockDelete ? ' with block delete on' : ''} (${why}). The transform checks its own result by running both, and this one failed, so it's refusing rather than writing a program that may be wrong`,
+          message: `Once transformed, this line runs differently from the original${blockDelete ? ' with block delete on' : ''} (${why}). ${rArc ? 'An arc written with R near a half circle moves its centre a long way when its end point is rounded: write this arc with I and J instead. ' : ''}The transform checks its own result by running both, and this one failed, so it's refusing rather than writing a program that may be wrong`,
           line: n,
         });
       if (outOfStep) break;
     }
+  }
+  if (stops.length) {
+    // Once, whichever switch position stopped: a run that stops with block delete off,
+    // and completes with it on, must still say that it wasn't checked (review of the
+    // run check).
+    const where = (st: (typeof stops)[number]) =>
+      `line ${st.line || '?'}${deletable ? ` with block delete ${st.blockDelete ? 'on' : 'off'}` : ''}${st.message ? ` (${st.message})` : ''}`;
+    warnings.push({
+      severity: 'warning',
+      code: 'TRANSFORM_UNCHECKED',
+      message: `The preview stops at ${stops.map(where).join(', and at ')}, so the lines after it weren't checked by running the transformed program`,
+      line: (stops[0] as (typeof stops)[number]).line,
+    });
   }
   if (refused > MAX_ERRORS)
     errors.push({
@@ -171,18 +185,23 @@ function far(
   const y = p.Y - po.Y;
   for (const ax of axes) {
     if (exempt?.has(ax)) continue;
+    // A zero coefficient takes nothing from its axis, even an unknown one (0 × NaN is NaN).
     const want =
       ax === 'X'
-        ? m.a * x + m.b * y + m.tx
+        ? mul(m.a, x) + mul(m.b, y) + m.tx
         : ax === 'Y'
-          ? m.c * x + m.d * y + m.ty
-          : m.sz * (p.Z - po.Z) + m.tz;
+          ? mul(m.c, x) + mul(m.d, y) + m.ty
+          : mul(m.sz, p.Z - po.Z) + m.tz;
     const got = q[ax] - qo[ax];
-    if (Number.isFinite(want) && Number.isFinite(got) && Math.abs(want - got) > TOLERANCE)
-      return true;
+    // Both unknown is the same; one known and the other not is a difference.
+    const a = Number.isFinite(want);
+    const b = Number.isFinite(got);
+    if (a !== b || (a && b && Math.abs(want - got) > TOLERANCE)) return true;
   }
   return false;
 }
+
+const mul = (k: number, v: number) => (k === 0 ? 0 : k * v);
 
 /** The point halfway along an arc, in machine coordinates. */
 export function midpoint(a: Extract<Step, { kind: 'arc' }>): Position {

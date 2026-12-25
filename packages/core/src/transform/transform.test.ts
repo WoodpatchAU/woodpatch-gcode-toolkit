@@ -516,3 +516,69 @@ describe('the check of every result against the original, by running both', () =
     expect(c.errors.map((e) => e.line)).toEqual([3]);
   });
 });
+
+describe('the run check, where the preview stops', () => {
+  // A "/" line with a repeat count past the step limit: the preview stops there with
+  // block delete off, and runs to the end with it on (the line skipped).
+  // (In G91: a repeat in G90 drills the same hole, which the preview counts once.)
+  const STOPS_OFF =
+    'G21 G90 G17\nG0 X0 Y0 Z5\nG91\n/G81 X0.001 Y0 Z-1 R1 L1000000 F100\nG80\nG90\nG1 X5 F100\nM2\n';
+
+  it('warns when either switch position stops, saying which', () => {
+    const r = t(STOPS_OFF, [{ op: 'translate', x: 1 }]);
+    expect(r.ok).toBe(true);
+    const w = r.diagnostics.find((d) => d.code === 'TRANSFORM_UNCHECKED');
+    expect(w?.message).toContain('line 4 with block delete off');
+    expect(w?.message).not.toContain('block delete on');
+  });
+
+  it('refuses a result that stops sooner than an original that stops too', async () => {
+    const { checkMapped } = await import('./check.js');
+    const { skipsOf } = await import('./skips.js');
+    const big = 'G91 G81 X0.001 Y0 Z-1 R1 L1000000';
+    const original = parse(`G21 G90 G17\nG0 X0 Y0 Z5\nG1 X1 F100\nG1 X2\nG1 X3\n${big}\nM2\n`);
+    const sooner = parse(`G21 G90 G17\nG0 X0 Y0 Z5\nG1 X1 F100\n${big}\nG1 X3\nG80\nM2\n`);
+    const m = mapOf({ op: 'translate' });
+    const c = checkMapped(original, sooner, m, GENERIC, skipsOf(original, GENERIC), new Map());
+    expect(c.errors.map((e) => e.line)).toEqual([4]);
+    expect(c.errors[0]?.message).toContain('the result has stopped');
+  });
+
+  it('counts one unknown position against a known one as a difference', async () => {
+    const { stepDifference } = await import('./check.js');
+    const at = (X: number) => ({ X, Y: 0, Z: 0, A: 0, B: 0, C: 0 });
+    const step = (X: number) =>
+      ({
+        kind: 'linear',
+        line: 1,
+        rapid: true,
+        from: at(0),
+        to: at(X),
+        feed: null,
+        offset: at(0),
+      }) as const;
+    const m = mapOf({ op: 'translate' });
+    expect(stepDifference(step(Number.NaN), step(Number.NaN), m, undefined)).toBeNull();
+    expect(stepDifference(step(1), step(Number.NaN), m, undefined)).toBe('it ends somewhere else');
+    expect(stepDifference(step(1), step(Number.NaN), m, new Set(['X']))).toBeNull();
+  });
+
+  it('says to write an R half circle with I and J when rounding its end moves its centre', () => {
+    const half = 'G21 G90 G17\nG0 X0 Y0\nG3 X20.0000 Y0.0000 R10 F100\nM2\n';
+    const r = t(half, [{ op: 'rotate', degrees: 30 }]);
+    expect(r.ok).toBe(false);
+    expect(r.diagnostics.find((d) => d.severity === 'error')?.message).toContain(
+      'write this arc with I and J',
+    );
+    // At 170° the centre is well conditioned: it transforms.
+    expect(
+      t('G21 G90 G17\nG0 X0 Y0\nG3 X19.8481 Y1.7365 R10 F100\nM2\n', [
+        { op: 'rotate', degrees: 30 },
+      ]).ok,
+    ).toBe(true);
+    // The same half circle with I and J transforms.
+    expect(
+      t('G21 G90 G17\nG0 X0 Y0\nG3 X20 Y0 I10 J0 F100\nM2\n', [{ op: 'rotate', degrees: 30 }]).ok,
+    ).toBe(true);
+  });
+});
