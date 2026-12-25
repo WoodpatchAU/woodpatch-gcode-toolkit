@@ -10,6 +10,7 @@ import { editLine, parse, type LineEdit } from '../syntax/program.js';
 import type { Diagnostic, Line, Program, WordToken } from '../syntax/types.js';
 import { formatLike, MAX_WRITTEN, writable } from './format.js';
 import type { LineRange } from './map.js';
+import { skipsOf } from './skips.js';
 
 /**
  * Arc to line conversion (parcel 4d, ADR-0037): every G2/G3 arc becomes a run of G1
@@ -80,6 +81,20 @@ const sameArc = (a: Arc, b: Arc) =>
   );
 
 const num = (w: WordToken | undefined) => (w?.value?.kind === 'number' ? w.value.value : null);
+
+/** Codes that take a line's axis words for themselves: the modal motion doesn't read them. */
+const OWNS_AXES_G = new Set([10, 28, 28.1, 30, 30.1, 52, 53, 92, 92.1, 92.2, 92.3]);
+/**
+ * Whether a line with no motion word of its own would run the modal G2/G3: an end point
+ * or a centre (X Y Z I J K), with no code on it that takes those words or calls elsewhere.
+ */
+const readsArc = (words: readonly WordToken[]) =>
+  words.some((w) => 'XYZIJK'.includes(w.letter.toUpperCase())) &&
+  !words.some(
+    (w) =>
+      (w.letter.toUpperCase() === 'G' && OWNS_AXES_G.has(num(w) ?? -1)) ||
+      (w.letter.toUpperCase() === 'M' && (num(w) === 98 || num(w) === 99)),
+  );
 
 export function arcsToLines(
   program: Program,
@@ -192,12 +207,16 @@ export function arcsToLines(
   // Whether the motion mode in force (in text order) was set by a converted arc, which
   // now leaves G1 behind: a following arc line that relies on G2/G3 being modal must say so.
   let modalFromConverted = false;
+  /** The motion code in force in TEXT order (the last motion word written). */
+  let textMotion: number | null = null;
+  /** Lines a Masso M66 may skip: their count must not change (see below). */
+  const skips = skipsOf(program, dialect);
   let converted = 0;
   let written = 0;
   const out: string[] = [];
   const skipped: number[] = [];
 
-  for (const line of program.lines) {
+  for (const [index, line] of program.lines.entries()) {
     const n = line.lineNo;
     const words = line.tokens.filter((t): t is WordToken => t.kind === 'word');
     let ownMotion: number | null = null;
@@ -205,6 +224,8 @@ export function arcsToLines(
       const g = w.letter === 'G' ? num(w) : null;
       if (g !== null && MOTION_G.has(g)) ownMotion = g;
     }
+    const motionBefore = textMotion;
+    if (ownMotion !== null) textMotion = ownMotion;
     const runs = executions.get(n) ?? [];
     const explicitArc = ownMotion === 2 || ownMotion === 3;
     const selected = selects(n, runs);
@@ -215,12 +236,28 @@ export function arcsToLines(
       // An arc left as it is, relying on G2/G3 from a converted line: now explicit.
       // With control flow the line before it in the TEXT may not be the one before it
       // in the RUN, so then any conversion at all makes it explicit.
+      const first = words.find((w) => ARC_WORDS.has(w.letter.toUpperCase()));
       if (runs.length && ownMotion === null && (flow ? anySelected : modalFromConverted)) {
-        const first = words.find((w) => ARC_WORDS.has(w.letter.toUpperCase()));
         const at = first?.span.start ?? 0;
         const g = runs[0]?.clockwise ? 'G2' : 'G3';
         text = `${text.slice(0, at)}${g}${separator(line)}${text.slice(at)}`;
         modalFromConverted = false;
+      } else if (!runs.length && ownMotion === null && modalFromConverted && readsArc(words)) {
+        // The preview didn't run this line (it refused the arc, say), but a controller
+        // may: it relies on the G2/G3 a converted line no longer leaves behind, so it
+        // would cut a straight line. The text's own G2/G3 is written in (without control
+        // flow, text order is run order); with control flow, which G2/G3 is unknown.
+        if (flow || (motionBefore !== 2 && motionBefore !== 3))
+          error(
+            n,
+            'TRANSFORM_CONTROL_FLOW',
+            "This line relies on the G2/G3 in force, which a converted arc before it no longer leaves, and the preview didn't run it, so which one is unknown. Write G2 or G3 on it, then convert",
+          );
+        else {
+          const at = (first as WordToken).span.start;
+          text = `${text.slice(0, at)}G${motionBefore}${separator(line)}${text.slice(at)}`;
+          modalFromConverted = false;
+        }
       }
       if (ownMotion !== null) modalFromConverted = false;
       out.push(text + line.eol);
@@ -229,6 +266,23 @@ export function arcsToLines(
 
     // ── Refusals for this line ──
     const before = errors.length;
+    // A Masso M66 skips its next S lines when its input condition is met. Chords add
+    // lines, so S would then skip some chords and run the rest: refused.
+    const by = skips.skippedBy[index] ?? -1;
+    if (by >= 0)
+      error(
+        n,
+        'TRANSFORM_CONTROL_FLOW',
+        `M66 at line ${(program.lines[by] as Line).lineNo} skips this line when its input condition is met, counting lines. As chords this arc would be several lines, and the M66 would skip only the first of them. Leave this arc out (limit the lines converted), or move it out of the lines the M66 skips`,
+      );
+    // An M66 whose S isn't a count of lines may skip any line after it.
+    const unclear = skips.unclear.find((u) => u.index < index);
+    if (unclear)
+      error(
+        n,
+        'TRANSFORM_CONTROL_FLOW',
+        `${unclear.message.replace(/\. Refusing$/, '')}, and this arc after it would become several lines. Refusing`,
+      );
     for (const t of line.tokens) {
       if (t.kind === 'assignment' || t.kind === 'argument')
         error(

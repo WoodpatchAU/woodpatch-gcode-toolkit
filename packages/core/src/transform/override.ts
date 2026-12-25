@@ -7,6 +7,7 @@ import { editLine, type LineEdit } from '../syntax/program.js';
 import type { Diagnostic, Line, Program, WordToken } from '../syntax/types.js';
 import { formatLike, MAX_WRITTEN, writable } from './format.js';
 import type { LineRange } from './map.js';
+import { skipsOf } from './skips.js';
 
 /**
  * Feed and spindle overrides (parcel 4c, ADR-0036): scale F or S by a percentage,
@@ -111,6 +112,14 @@ function formatFeed(value: number, source: string, minDecimals: number): string 
 }
 
 const inRange = (n: number, r: LineRange | undefined) => !r || (n >= r.from && n <= r.to);
+/** Whether a line sets the spindle speed: an S word, not M66's count of lines. */
+const spindleWord = (line: Line) => {
+  const ws = line.tokens.filter((t): t is WordToken => t.kind === 'word');
+  return (
+    ws.some((w) => w.letter === 'S') &&
+    !ws.some((w) => w.letter === 'M' && w.value?.kind === 'number' && w.value.value === 66)
+  );
+};
 const hasFlow = (program: Program) =>
   program.lines.some((l) =>
     l.tokens.some(
@@ -284,27 +293,102 @@ export function overrideFeed(
   };
 }
 
+/**
+ * Spindle override. S is MODAL, like F: on a range of lines, the speed in force inside
+ * the range is scaled, and the original is restored after it. So where the range starts
+ * (or ends) on a line without an S word, one is written in: the scaled speed at the
+ * range's first line of code, and the original at the first one after it.
+ */
 export function overrideSpindle(
   program: Program,
   percent: number,
   lines: LineRange | undefined,
+  dialect: Dialect,
 ): { ok: boolean; program: Program; diagnostics: Diagnostic[] } {
   const k = percent / 100;
   const errors: Diagnostic[] = [];
   outOfRange(program, 'S', k, errors);
   synchronised(program, 'spindle speed', errors);
+  // On a range, which S is in force at each line needs each line to run once, in order.
+  const skips = lines ? skipsOf(program, dialect) : null;
+  if (lines && hasFlow(program))
+    errors.push({
+      severity: 'error',
+      code: 'TRANSFORM_CONTROL_FLOW',
+      message:
+        'A spindle override on a range of lines needs each line to run once, in order: subroutines, calls and loops make that unknowable. A plain override of every speed works',
+      line: 0,
+    });
+  if (skips) {
+    for (const u of skips.unclear)
+      errors.push({
+        severity: 'error',
+        code: 'TRANSFORM_CONTROL_FLOW',
+        message: u.message,
+        line: (program.lines[u.index] as Line).lineNo,
+      });
+    // A speed set on a line that may not run is in force afterwards only if it ran.
+    program.lines.forEach((line, i) => {
+      if (!skips.mayNotRun(i)) return;
+      if (spindleWord(line))
+        errors.push({
+          severity: 'error',
+          code: 'TRANSFORM_CONTROL_FLOW',
+          message: skips.deletable(i)
+            ? 'This "/" line sets the spindle speed, and the controller skips it when block delete is on: the speed in force after it depends on the switch, so an override on a range of lines can\'t be right both ways. A plain override of every speed works'
+            : `M66 at line ${(program.lines[skips.skippedBy[i] as number] as Line).lineNo} skips this line when its input condition is met, and it sets the spindle speed: the speed after it depends on the input, so an override on a range of lines can't be right both ways. A plain override of every speed works`,
+          line: line.lineNo,
+        });
+    });
+  }
   if (errors.length) return { ok: false, program, diagnostics: errors };
   let changed = 0;
   const out: Line[] = [];
-  for (const line of program.lines) {
+  let original: number | null = null; // the program's S, in force in text order
+  let written: number | null = null; // the S the controller has after these edits
+  /** Writes a speed like the source word `src` (one decimal at most, as before). */
+  const speed = (v: number, src: string) => formatLike(Math.round(v * 10) / 10, src, 0);
+  for (const [index, line] of program.lines.entries()) {
     const n = line.lineNo;
     const words = line.tokens.filter((t): t is WordToken => t.kind === 'word');
     // Masso's M66 uses S for the number of lines to skip, not a speed.
     const m66 = words.some(
       (w) => w.letter === 'M' && w.value?.kind === 'number' && w.value.value === 66,
     );
-    const S = words.find((w) => w.letter === 'S');
-    if (!S || m66 || !inRange(n, lines)) {
+    const S = m66 ? undefined : words.find((w) => w.letter === 'S');
+    if (!S) {
+      // No speed here: on a range, write one where the speed in force is wrong for this
+      // line (the range's first line of code, and the first after it).
+      const code = words.some((w) => w.letter !== 'N');
+      const want = original === null ? null : inRange(n, lines) ? original * k : original;
+      if (
+        lines &&
+        code &&
+        want !== null &&
+        written !== null &&
+        speed(want, String(original)) !== speed(written, String(original))
+      ) {
+        if (m66 || skips?.mayNotRun(index)) {
+          errors.push({
+            severity: 'error',
+            code: 'TRANSFORM_CONTROL_FLOW',
+            message: `The spindle speed changes here, at the ${inRange(n, lines) ? 'start' : 'end'} of the range, but this line ${m66 ? 'is an M66, whose S counts lines' : 'may not run (a "/" line, or one an M66 skips)'}: start or end the range on a line that always runs`,
+            line: n,
+          });
+          out.push(line);
+          continue;
+        }
+        const last = words[words.length - 1] as WordToken;
+        const text = speed(want, String(original));
+        changed++;
+        written = Number(text);
+        out.push(
+          editLine(line, [
+            { span: { start: last.span.end, end: last.span.end }, text: ` S${text}` },
+          ]),
+        );
+        continue;
+      }
       out.push(line);
       continue;
     }
@@ -318,8 +402,10 @@ export function overrideSpindle(
       out.push(line);
       continue;
     }
+    original = S.value.value;
     const src = line.text.slice(S.value.span.start, S.value.span.end);
-    const text = formatLike(Math.round(S.value.value * k * 10) / 10, src, 0);
+    const text = inRange(n, lines) ? speed(S.value.value * k, src) : src;
+    written = Number(text);
     if (text === src) {
       out.push(line);
       continue;

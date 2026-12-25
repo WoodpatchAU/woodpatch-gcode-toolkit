@@ -64,7 +64,7 @@ export function transform(
         : op.op === 'feed'
           ? overrideFeed(current, op.percent, op.only, op.lines, dialect)
           : op.op === 'spindle'
-            ? overrideSpindle(current, op.percent, op.lines)
+            ? overrideSpindle(current, op.percent, op.lines, dialect)
             : op.op === 'arcs'
               ? arcsToLines(current, op, dialect)
               : applyOne(current, op, dialect);
@@ -118,6 +118,11 @@ const CYCLES = new Set([73, 81, 82, 83, 84, 85, 86, 89]);
  */
 const WALK_MODE_G = new Set([17, 18, 19, 20, 21, 90, 90.1, 91, 91.1]);
 
+/** Work offsets: selecting one moves every axis's zero by an amount the transform can't know. */
+const WORK_OFFSET_G = new Set([54, 55, 56, 57, 58, 59, 59.1, 59.2, 59.3]);
+/** Tool length offsets: they move Z's zero the same way. */
+const TOOL_LENGTH_G = new Set([43, 49]);
+
 /** How the walk treats a motion: a line (G0, G1), an arc, a cycle, or G80. */
 function motionKind(g: number): 'line' | 'arc' | 'cycle' | 'cancel' {
   return g === 2 || g === 3 ? 'arc' : CYCLES.has(g) ? 'cycle' : g === 80 ? 'cancel' : 'line';
@@ -164,6 +169,17 @@ function applyOne(program: Program, op: GeometricOp, dialect: Dialect) {
    * so a move while such an axis is one the op changes is refused.
    */
   const untransformed = new Set<Axis>();
+  /**
+   * Axes whose position is known, but in another work offset or tool length: after G55
+   * (or G43/G49 for Z), an axis a move doesn't name keeps its MACHINE position, so its
+   * coordinate in the new offset depends on offsets the transform can't know. Only an
+   * op that changes that axis's coordinates other than by a shift cares (a translation
+   * shifts both programs alike). Each maps to the code and line that made it so.
+   */
+  const offsetStale = new Map<Axis, { code: string; line: number }>();
+  /** Whether the op maps an axis other than by a shift: its column isn't the identity's. */
+  const reshapes = (axis: Axis) =>
+    axis === 'X' ? m.a !== 1 || m.c !== 0 : axis === 'Y' ? m.b !== 0 || m.d !== 1 : m.sz !== 1;
   /**
    * Rounding carried between incremental words, per OUTPUT axis, in mm: what the
    * exact transformed moves total minus what the written ones do. Each incremental
@@ -312,6 +328,12 @@ function applyOne(program: Program, op: GeometricOp, dialect: Dialect) {
       else if (g === 28 || g === 30) skip = 'home';
       else if (g === 28.1 || g === 30.1) skip = 'set';
       else if (MOTION.has(g)) ownMotion = g;
+      if (WORK_OFFSET_G.has(g) || TOOL_LENGTH_G.has(g))
+        for (const a of WORK_OFFSET_G.has(g) ? (['X', 'Y', 'Z'] as Axis[]) : (['Z'] as Axis[]))
+          if (cur[a] !== null && reshapes(a)) {
+            offsetStale.set(a, { code: `G${g}`, line: n });
+            cur[a] = null;
+          }
     }
     const motionBefore = motion;
     if (ownMotion !== null) motion = ownMotion;
@@ -478,6 +500,22 @@ function applyOne(program: Program, op: GeometricOp, dialect: Dialect) {
           `${stale.join('/')} was last set by a machine-coordinate or home move (left as written), so this move would start from a position the transform can't account for. Give ${stale.join(' and ')} explicitly (in G90) first`,
         );
       for (const a of recommanded) untransformed.delete(a);
+      // After a work offset or tool length change, every axis the op reshapes must be
+      // named (in G90) before anything moves: until then the tool is somewhere the
+      // transformed program can't account for.
+      const unknown = [...offsetStale].filter(([a]) => !recommanded.has(a));
+      if (unknown.length) {
+        const [, why] = unknown[0] as [Axis, { code: string; line: number }];
+        const axes = unknown.map(([a]) => a);
+        error(
+          n,
+          'TRANSFORM_UNKNOWN_POSITION',
+          `${why.code} at line ${why.line} changes the ${why.code === 'G43' || why.code === 'G49' ? 'tool length offset' : 'work offset'}, and this move leaves ${axes.join(' and ')} where ${axes.length > 1 ? 'they were' : 'it was'} on the machine: ${axes.length > 1 ? 'their coordinates' : 'its coordinate'} in the new offset depend${axes.length > 1 ? '' : 's'} on offsets the transform can't know. Give ${axes.join(' and ')} explicitly (in G90) on the first move after ${why.code}`,
+        );
+      }
+      // Said once: the axes named here, or just refused for, are done with.
+      for (const a of recommanded) offsetStale.delete(a);
+      for (const [a] of unknown) offsetStale.delete(a);
     }
 
     /**

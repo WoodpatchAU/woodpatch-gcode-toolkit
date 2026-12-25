@@ -211,3 +211,47 @@ describe('small feeds', () => {
     expect(codes(r)).toContain('TRANSFORM_FEED_PRECISION');
   });
 });
+
+describe('spindle override on a range of lines: S is modal', () => {
+  const sp = (src: string, from: number, to: number, dialect = GENERIC) =>
+    o(src, { op: 'spindle', percent: 50, lines: { from, to } }, dialect);
+
+  it('restores the original speed after the range', () => {
+    const r = sp('G21 G90\nM3 S1000\nG1 X1 F100\nS2000\nG1 X2\nG1 X3\nM2\n', 4, 5);
+    expect(r.ok).toBe(true);
+    expect(r.text).toBe('G21 G90\nM3 S1000\nG1 X1 F100\nS1000\nG1 X2\nG1 X3 S2000\nM2\n');
+  });
+
+  it('scales a speed set before the range, inside it', () => {
+    const r = sp('G21 G90\nM3 S1000\nG1 X1 F100\nG1 X2\nG1 X3\nM2\n', 4, 4);
+    expect(r.text).toBe('G21 G90\nM3 S1000\nG1 X1 F100\nG1 X2 S500\nG1 X3 S1000\nM2\n');
+  });
+
+  it('refuses a "/" line that sets the speed, where block delete is a switch', () => {
+    const r = sp('G21 G90\nM3 S1000\n/S1500\nG1 X1 F100\nM2\n', 4, 4);
+    expect(r.ok).toBe(false);
+    expect(r.diagnostics[0]?.message).toContain('This "/" line sets the spindle speed');
+    // On the Masso, "/" lines always run.
+    expect(sp('G21 G90\nM3 S1000\n/S1500\nG1 X1 F100\nM2\n', 4, 4, MASSO_G3).ok).toBe(true);
+  });
+
+  it('refuses a range that starts or ends on a line that may not run', () => {
+    const r = sp('G21 G90\nM3 S1000\nG1 X1 F100\n/G1 X2\nG1 X3\nM2\n', 4, 5);
+    expect(r.ok).toBe(false);
+    expect(r.diagnostics[0]?.message).toContain(
+      'start or end the range on a line that always runs',
+    );
+  });
+
+  it('refuses a range in a program with subroutines or calls', () => {
+    const r = sp('G21 G90\nM3 S1000\no100 sub\nG1 X1 F100\no100 endsub\no100 call\nM2\n', 4, 4);
+    expect(r.ok).toBe(false);
+    expect(codes(r)).toContain('TRANSFORM_CONTROL_FLOW');
+  });
+
+  it('never writes an S on an M66 line, whose S counts lines', () => {
+    const r = sp('G21 G90\nM3 S1000\nG1 X1 F100\nM66 P0 L3 Q5 S0\nG1 X3\nM2\n', 4, 5, MASSO_G3);
+    expect(r.ok).toBe(false);
+    expect(r.diagnostics[0]?.message).toContain('is an M66, whose S counts lines');
+  });
+});
