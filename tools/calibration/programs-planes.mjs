@@ -278,7 +278,16 @@ export const epilogue = (s) => [`G53 G0 Z${num(s.safeZ)}`, 'G17 G54', 'G0 X10 Y1
 export function checkPlanesProgram(s, p, gcode) {
   const problems = [];
   const program = core.parse(gcode);
-  const result = core.interpret(program, { dialect: s.dialect });
+  // No G92 and no tool length offset in force at the start (`workOffsets: {}`,
+  // `toolLengthOffsetAtStart: 'off'`): a planes program sets G54.1 P100 in machine terms
+  // and stops at M0 until the operator reads work Z0 at machine Z = the safe height, which
+  // checks the whole Z offset. Its Z moves are then machine positions, and its estimate
+  // complete. The other programs set no offset, so it changes nothing there.
+  const result = core.interpret(program, {
+    dialect: s.dialect,
+    workOffsets: {},
+    toolLengthOffsetAtStart: 'off',
+  });
   for (const d of [...program.diagnostics, ...result.diagnostics]) {
     if (d.severity === 'error') problems.push(`line ${d.line}: ${d.code}`);
   }
