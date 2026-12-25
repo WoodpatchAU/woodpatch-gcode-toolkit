@@ -582,3 +582,55 @@ describe('the run check, where the preview stops', () => {
     ).toBe(true);
   });
 });
+
+describe('a work offset or tool length change part-way', () => {
+  // After G55 an axis a move doesn't name keeps its MACHINE position: its coordinate in
+  // G55 depends on the offsets, which the transform can't know.
+  const SRC = 'G21 G90 G17\nG54\nG0 X10 Y20\nG55\nG0 X5\nM2\n';
+
+  it('refuses a rotation, mirror or scale that would move an unnamed axis', () => {
+    for (const op of [
+      { op: 'rotate', degrees: 90 },
+      { op: 'mirror', axis: 'y' },
+      { op: 'scale', x: 2 },
+    ] as GeometricOp[]) {
+      const r = t(SRC, [op]);
+      expect(r.ok, op.op).toBe(false);
+      const e = r.diagnostics.find((d) => d.severity === 'error');
+      expect(e?.code).toBe('TRANSFORM_UNKNOWN_POSITION');
+      expect(e?.line).toBe(5);
+      expect(e?.message).toContain('G55 at line 4 changes the work offset');
+      expect(e?.message).toContain('Give Y explicitly');
+    }
+  });
+
+  it('allows a translation, which shifts both programs alike', () => {
+    expect(t(SRC, [{ op: 'translate', x: 3, y: 4 }]).ok).toBe(true);
+  });
+
+  it('allows it when the first move after the change names every axis the op reshapes', () => {
+    expect(
+      t('G21 G90 G17\nG54\nG0 X10 Y20\nG55\nG0 X5 Y6\nG1 X7 F100\nM2\n', [
+        { op: 'rotate', degrees: 90 },
+      ]).ok,
+    ).toBe(true);
+    // A mirror in Y reshapes Y only: X may stay unnamed.
+    expect(t('G21 G90\nG54\nG0 X10 Y20\nG55\nG0 Y6\nM2\n', [{ op: 'mirror', axis: 'y' }]).ok).toBe(
+      true,
+    );
+  });
+
+  it('treats a tool length change the same, for Z, when Z is scaled', () => {
+    const src = 'G21 G90\nG0 X0 Y0 Z5\nG43 H2\nG0 X10\nM2\n';
+    const r = t(src, [{ op: 'scale', x: 1, z: 2 }]);
+    expect(r.ok).toBe(false);
+    expect(r.diagnostics.find((d) => d.severity === 'error')?.message).toContain(
+      'tool length offset',
+    );
+    expect(t(src, [{ op: 'rotate', degrees: 90 }]).ok).toBe(true); // Z isn't reshaped
+  });
+
+  it("doesn't refuse an offset selected before any position is known", () => {
+    expect(t('G21 G90\nG55\nG0 X10 Y20\nG0 X5\nM2\n', [{ op: 'mirror', axis: 'x' }]).ok).toBe(true);
+  });
+});
