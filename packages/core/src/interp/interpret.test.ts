@@ -565,3 +565,20 @@ describe('fast path', () => {
     expect(ends(bracketed(src)).at(-1)).toEqual([2, 0, 5]);
   });
 });
+
+describe('a canned cycle with a very large repeat count', () => {
+  // Its steps were spread as arguments, and past the engine's argument limit (a few
+  // hundred thousand) push threw: interpret() must never throw.
+  it('runs, or stops at the step limit, and never throws', () => {
+    for (const L of [100_000, 300_000, 1_000_000]) {
+      const src = `G21 G90 G17\nG0 X0 Y0 Z5\nG91\nG81 X0.001 Y0 Z-1 R1 L${L} F100\nG80\nM2\n`;
+      const r = interpret(parse(src), { dialect: GENERIC });
+      // 100,000 repeats make 300,003 steps: past the argument limit, which threw before.
+      // The cycle's own bound counts at most 8 steps a repeat, so more stops cleanly.
+      if (L === 100_000) {
+        expect(r.completed).toBe(true);
+        expect(r.steps.length).toBe(300_003);
+      } else expect(r.diagnostics.map((d) => d.code)).toContain('SEMANTIC_LIMIT_STEPS');
+    }
+  }, 60_000);
+});
