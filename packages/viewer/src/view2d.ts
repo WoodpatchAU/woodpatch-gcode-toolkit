@@ -42,6 +42,15 @@ const css = (c: number) => `#${c.toString(16).padStart(6, '0')}`;
 export class GcodeView2D {
   private readonly canvas = document.createElement('canvas');
   private readonly ctx: CanvasRenderingContext2D;
+  /**
+   * Everything but the highlight (grid, ghost, path), drawn offscreen and copied in, so
+   * moving the cursor redraws one line's segments, not the whole program. Redrawn only
+   * when what it shows changes: see `baseKey`.
+   */
+  private readonly base = document.createElement('canvas');
+  private readonly baseCtx: CanvasRenderingContext2D;
+  /** What the base layer was drawn for; any difference redraws it. */
+  private baseKey: readonly unknown[] = [];
   private readonly palette: Palette;
   private readonly observer: ResizeObserver;
   private readonly pickListeners = new Set<(e: PickEvent) => void>();
@@ -64,8 +73,10 @@ export class GcodeView2D {
   ) {
     this.palette = { ...DEFAULT_PALETTE, ...options.palette };
     const ctx = this.canvas.getContext('2d');
-    if (!ctx) throw new Error('Canvas 2D is not available');
+    const baseCtx = this.base.getContext('2d');
+    if (!ctx || !baseCtx) throw new Error('Canvas 2D is not available');
     this.ctx = ctx;
+    this.baseCtx = baseCtx;
     Object.assign(this.canvas.style, {
       display: 'block',
       width: '100%',
@@ -164,7 +175,9 @@ export class GcodeView2D {
   // ── Drawing ─────────────────────────────────────────────────────────────
 
   private requestRender(): void {
-    if (this.frame || this.disposed) return;
+    // Hidden (no size): nothing to draw. Shown again, the ResizeObserver's resize draws
+    // it, whether or not anything changed meanwhile.
+    if (this.frame || this.disposed || !this.hasSize()) return;
     this.frame = requestAnimationFrame(() => {
       this.frame = 0;
       this.draw();
@@ -172,15 +185,57 @@ export class GcodeView2D {
   }
 
   private draw(): void {
-    const { ctx, w, h, palette } = this;
+    const { ctx, canvas, base, t } = this;
+    // The base layer, redrawn only when something it shows has changed. Both sizes: the
+    // CSS size can change while the pixel size doesn't (browser zoom: 1000 px at 1x is
+    // 500 px at 2x), and the layer is drawn in CSS pixels (review of #101).
+    const key = [
+      this.program,
+      this.ghost,
+      t.scale,
+      t.cx,
+      t.cy,
+      this.w,
+      this.h,
+      canvas.width,
+      canvas.height,
+    ];
+    if (key.length !== this.baseKey.length || key.some((v, i) => v !== this.baseKey[i])) {
+      if (base.width !== canvas.width) base.width = canvas.width;
+      if (base.height !== canvas.height) base.height = canvas.height;
+      const dpr = canvas.width / this.w;
+      this.baseCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      this.drawBase(this.baseCtx);
+      this.baseKey = key;
+    }
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(base, 0, 0);
+    ctx.restore();
+    const p = this.program;
+    if (p && p.count >= 2 && this.highlighted && this.index) {
+      const runs = this.index.segmentsOf(this.highlighted);
+      if (runs.length) {
+        ctx.beginPath();
+        for (const [a, b] of runs) for (let i = a; i < b; i++) this.segment(ctx, p, i);
+        ctx.strokeStyle = css(this.palette.highlight);
+        ctx.lineWidth = this.options.highlightWidth ?? 3;
+        ctx.stroke();
+      }
+    }
+  }
+
+  /** The grid, the ghost and the program's path: everything under the highlight. */
+  private drawBase(ctx: CanvasRenderingContext2D): void {
+    const { w, h, palette } = this;
     ctx.fillStyle = css(palette.background);
     ctx.fillRect(0, 0, w, h);
-    this.drawGrid();
+    this.drawGrid(ctx);
     const g = this.ghost;
     if (g && g.count >= 2) {
       // Under everything, one faint stroke.
       ctx.beginPath();
-      for (let i = 0; i + 1 < g.count; i++) this.segment(g, i);
+      for (let i = 0; i + 1 < g.count; i++) this.segment(ctx, g, i);
       ctx.strokeStyle = css(palette.ghost);
       ctx.globalAlpha = 0.45;
       ctx.lineWidth = this.options.lineWidth ?? 1;
@@ -204,25 +259,15 @@ export class GcodeView2D {
         const k = p.kind[i + 1];
         const mine = kind === -1 ? k !== VERTEX_RAPID && k !== VERTEX_ARC : k === kind;
         if (!mine) continue;
-        this.segment(p, i);
+        this.segment(ctx, p, i);
       }
       ctx.strokeStyle = css(colour);
       ctx.lineWidth = width;
       ctx.stroke();
     }
-    if (this.highlighted && this.index) {
-      const runs = this.index.segmentsOf(this.highlighted);
-      if (runs.length) {
-        ctx.beginPath();
-        for (const [a, b] of runs) for (let i = a; i < b; i++) this.segment(p, i);
-        ctx.strokeStyle = css(palette.highlight);
-        ctx.lineWidth = this.options.highlightWidth ?? 3;
-        ctx.stroke();
-      }
-    }
   }
 
-  private segment(p: LoadedProgram, i: number): void {
+  private segment(ctx: CanvasRenderingContext2D, p: LoadedProgram, i: number): void {
     const pos = p.positions;
     const [x1, y1] = toScreen(
       this.t,
@@ -238,13 +283,13 @@ export class GcodeView2D {
       pos[i * 3 + 3] as number,
       pos[i * 3 + 4] as number,
     );
-    this.ctx.moveTo(x1, y1);
-    this.ctx.lineTo(x2, y2);
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
   }
 
   /** The adaptive grid, its labels, and the machine X/Y axes through the origin. */
-  private drawGrid(): void {
-    const { ctx, w, h, t, palette } = this;
+  private drawGrid(ctx: CanvasRenderingContext2D): void {
+    const { w, h, t, palette } = this;
     const spacing = gridSpacing(t.scale);
     const [x0, y1] = toWorld(t, w, h, 0, 0);
     const [x1, y0] = toWorld(t, w, h, w, h);

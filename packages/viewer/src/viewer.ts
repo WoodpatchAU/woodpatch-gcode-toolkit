@@ -86,6 +86,9 @@ export class GcodeViewer {
   private readonly ghostMaterial: LineMaterial;
   private readonly collisionMaterial: LineMaterial;
   private readonly observer: ResizeObserver;
+  /** The ghost program the ghost geometry was built from, and its centre. */
+  private ghostFor: LoadedProgram | null = null;
+  private ghostOrigin: readonly [number, number, number] = [0, 0, 0];
   private readonly raycaster = new Raycaster();
   private readonly pickListeners = new Set<(e: PickEvent) => void>();
   private readonly renderListeners = new Set<(info: RenderInfo) => void>();
@@ -312,6 +315,10 @@ export class GcodeViewer {
     this.requestRender();
   }
 
+  private hasSize(): boolean {
+    return this.container.clientWidth > 0 && this.container.clientHeight > 0;
+  }
+
   /** Frees everything, including the WebGL context. Later calls are ignored. */
   dispose(): void {
     if (this.disposed) return;
@@ -347,7 +354,9 @@ export class GcodeViewer {
   // ── Internals ───────────────────────────────────────────────────────────
 
   private requestRender(): void {
-    if (this.frame) return;
+    // Hidden (no size): nothing to draw. The ResizeObserver's resize draws it when it
+    // gets a size. A view that's only covered still draws (see ADR-0029's amendment).
+    if (this.frame || !this.hasSize()) return;
     this.frame = requestAnimationFrame(() => {
       this.frame = 0;
       const t0 = performance.now();
@@ -363,22 +372,38 @@ export class GcodeViewer {
     });
   }
 
+  /**
+   * Builds the ghost's geometry, or, when the ghost program is the one already built
+   * (a new main program under the same original), only moves it: its own buffers don't
+   * depend on the main program, only its place relative to the scene's origin does.
+   */
   private buildGhost(): void {
-    this.disposeGhost();
     const g = this.ghostProgram;
+    if (this.ghost && g === this.ghostFor) {
+      this.placeGhost();
+      return;
+    }
+    this.disposeGhost();
     if (!g || g.count < 2) return;
-    const seg = buildSegments(g, this.palette);
+    // One colour (the material's), so no colour buffer.
+    const seg = buildSegments(g, this.palette, { colors: false });
     const geometry = new LineSegmentsGeometry();
     geometry.setPositions(seg.positions);
     this.ghost = new LineSegments2(geometry, this.ghostMaterial);
-    // Its own centre, placed relative to the scene's origin.
-    this.ghost.position.set(
-      seg.origin[0] - this.origin[0],
-      seg.origin[1] - this.origin[1],
-      seg.origin[2] - this.origin[2],
-    );
+    this.ghostFor = g;
+    this.ghostOrigin = seg.origin;
     this.ghost.renderOrder = -1;
+    this.placeGhost();
     this.world.add(this.ghost);
+  }
+
+  /** The ghost's own centre, placed relative to the scene's origin. */
+  private placeGhost(): void {
+    this.ghost?.position.set(
+      this.ghostOrigin[0] - this.origin[0],
+      this.ghostOrigin[1] - this.origin[1],
+      this.ghostOrigin[2] - this.origin[2],
+    );
   }
 
   private buildStock(): void {
@@ -440,6 +465,7 @@ export class GcodeViewer {
   }
 
   private disposeGhost(): void {
+    this.ghostFor = null;
     if (!this.ghost) return;
     this.world.remove(this.ghost);
     this.ghost.geometry.dispose();

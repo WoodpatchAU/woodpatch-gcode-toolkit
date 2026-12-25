@@ -48,7 +48,7 @@ export interface SegmentBuffers {
   readonly segments: number;
   /** 6 floats per segment: start xyz, end xyz, relative to origin. */
   readonly positions: Float32Array;
-  /** 6 floats per segment: start rgb, end rgb (0..1). */
+  /** 6 floats per segment: start rgb, end rgb (0..1). Empty with `colors: false`. */
   readonly colors: Float32Array;
   readonly origin: readonly [number, number, number];
 }
@@ -65,14 +65,17 @@ const rgb = (c: number): [number, number, number] => [
 export function buildSegments(
   p: LoadedProgram,
   palette: Palette = DEFAULT_PALETTE,
+  /** `colors: false` skips the colour buffer, for a path drawn in one colour (the ghost). */
+  options: { readonly colors?: boolean } = {},
 ): SegmentBuffers {
+  const withColors = options.colors !== false;
   const n = Math.max(0, p.count - 1);
   const b = p.bounds.all;
   const origin: [number, number, number] = b
     ? [(b.min.X + b.max.X) / 2, (b.min.Y + b.max.Y) / 2, (b.min.Z + b.max.Z) / 2]
     : [0, 0, 0];
   const positions = new Float32Array(n * 6);
-  const colors = new Float32Array(n * 6);
+  const colors = new Float32Array(withColors ? n * 6 : 0);
   const colour = {
     [VERTEX_RAPID]: rgb(palette.rapid),
     [VERTEX_ARC]: rgb(palette.arc),
@@ -92,6 +95,7 @@ export function buildSegments(
     positions[o + 3] = clamp((src[a + 3] as number) - origin[0]);
     positions[o + 4] = clamp((src[a + 4] as number) - origin[1]);
     positions[o + 5] = clamp((src[a + 5] as number) - origin[2]);
+    if (!withColors) continue;
     const k = p.kind[i + 1];
     const c =
       k === VERTEX_RAPID

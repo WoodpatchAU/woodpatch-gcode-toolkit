@@ -1281,6 +1281,27 @@ the same palette, highlight and pick, so a host can offer both.
   3D view and toggles it). A program set while it's hidden is fitted when it first gets
   a size; after that, hiding and showing keeps the user's pan and zoom. In the
   playground, the "2D" button shows it, and a second click re-frames the path.
+- **Amended 2026-12-24 (an efficiency review): idle work is skipped.**
+  - **Hidden, the plan draws nothing.** Shown again, its resize draws it.
+  - **The base layer is cached:** the grid, the ghost and the path are drawn on an
+    offscreen canvas of the same size, redrawn only when the program, the ghost, the
+    pan, the zoom or the size changes. A highlight change (every cursor move in the
+    editor) copies it and draws that line's segments: on the largest sample, one copy
+    and a few segments instead of 226,631 segments and the grid. It costs a second
+    canvas of the view's pixel size. A test counts the segments drawn.
+  - **The 3D view draws nothing while it has no size** (`display: none`); its resize
+    draws it when it gets one.
+  - **Withdrawn before merge: pausing the covered 3D view.** A `GcodeViewer.setPaused`
+    was tried, so that a cursor move while the plan covers the 3D view wouldn't render
+    a WebGL frame nobody sees. It made the browser test that picks a cut in the plan and
+    then switches to 3D fail intermittently (2 of about 7 CI runs, and 1 of 40 in a
+    logged experiment; never on main in 80 runs). In the failing run the page state was
+    right: the highlight was there, the view resumed, and it drew one frame with the
+    highlight. But that one frame drawn on resuming didn't reach the screen, and with
+    nothing else to draw, the cut stayed unhighlighted until the view moved. A person
+    would see the same. Without the pause the covered view keeps drawing, as before, so
+    its picture is current when it's uncovered. The saving was one cheap frame per change
+    while covered, not worth a highlight that can go missing.
 - **Not yet:** other planes (XZ, YZ), and a Z colour ramp for depth. Both are small
   additions to `plane.ts` if the playground or the apps want them.
 - **Browser tests** (the playground's Playwright suite): the plan draws, a click picks a
@@ -2192,9 +2213,27 @@ and arc-to-line controls follow when their core parcels merge (4e-2).
   ops are applied one at a time, so each can be undone, stopping at the first refusal.
   A recipe made for another controller applies to the current one, and says so. A recipe has at most 256 steps: each is a transform, a re-read and a copy of the
   text, so a shared file of tens of thousands could hang the tab.
+  **Amended 2026-12-24 (an efficiency review): a recipe is one worker request.** The
+  worker applies each op to the last one's result and posts each step as it's done, so
+  the history still gets one entry a step, and a refusal still stops it with the steps
+  before it kept. Each step restarts the 120 s limit, as each request did, and the
+  panel says which step it's on. A result is refused if the controller changed while
+  it ran, as well as the text: its steps were worked out for the old controller (one
+  transform had the same gap). The editor takes the result once, and the program is read once. It
+  used to take each step's result, and on a 25 MB program the editor's side of a step
+  alone (copying the text out and replacing it) took 533 to 984 ms, before the re-read
+  that each step started and the next one cancelled. Two differences, both on failure:
+  if the worker fails or the text is edited while it runs, nothing is applied (it used
+  to keep the steps before), and the panel stays busy for the whole recipe, so undo
+  can't run between steps.
 - **The original is drawn faintly, not diffed.** The viewer gained `setGhost` on both
   views: one muted colour under the path, never pickable. Framing takes both in, so a
-  move of 100 mm keeps both in view. It can be hidden.
+  move of 100 mm keeps both in view. It can be hidden. Since 2026-12-24 (the efficiency
+  review), the 3D ghost has no colour buffer (its one colour is the material's: 24
+  bytes a segment, 21.8 MB on 908k segments, and a quarter of the build time), and a
+  new result over the same original moves the ghost instead of building it again. The
+  panel compares the original by its string, not by a key that joined it to the dialect
+  and so copied the whole original on every refresh.
 - **Saving** is a download of the editor's text (`name-transformed.ext` when
   transforms are in effect) or of the recipe (`name.recipe.json`). Nothing is uploaded.
 - **Layout:** the panel is a closed `<details>` above the code, one line tall, so it
