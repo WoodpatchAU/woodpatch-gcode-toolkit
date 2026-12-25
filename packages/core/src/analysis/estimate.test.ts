@@ -719,6 +719,52 @@ describe('moves between work and machine positions (POSITION_UNKNOWN, assumedWor
     expect(r.workOffsetAssumed).toBe(true);
   });
 
+  it('a G53 or a park in the middle: only the moves to and from it are unknown', () => {
+    // Cutting before and after a machine-position move. A dwell on each side stops the
+    // machine there, with or without the break, so the cuts are planned the same way:
+    // the cut time is the same to the millisecond, and only the rapids around it go.
+    // (Without the dwells, the stop at an unknown move changes the junctions next to it,
+    // by a few ms.)
+    const job = (brk: string) =>
+      [
+        'G21 G90 G17 G54 F1200',
+        'G0 X10 Y10 Z5',
+        'G1 Z-2',
+        'G1 X60',
+        'G1 Y40',
+        'G4 P0.1',
+        brk,
+        'G0 X20 Y20',
+        'G0 Z5',
+        'G4 P0.1',
+        'G1 Z-3',
+        'G1 X70 Y70',
+        'G0 Z5',
+        'M30',
+      ].join('\n');
+    const none = est(job('G0 Z5'), MACHINE, masso);
+    expect(none.complete).toBe(true);
+
+    const g53 = est(job('G53 G0 Z-5'), MACHINE, masso);
+    // Line 7 goes to the machine position; line 8 moves X and Y only (Z stays at the
+    // machine position: no shift needed); line 9 brings Z back to a work position.
+    expect(reasons(g53)).toEqual(['POSITION_UNKNOWN@7', 'POSITION_UNKNOWN@9']);
+    expect(g53.cutMs).toBe(none.cutMs);
+    expect(g53.totalMs).toBeNull();
+
+    const park = { ...masso, machine: { park: { X: 800, Y: 3900, Z: -20 } } };
+    const g30 = est(job('G30'), MACHINE, park);
+    // G30 goes to the park in two moves, Z first, then X and Y; line 8 brings X and Y
+    // back to work positions, line 9 Z.
+    expect(reasons(g30)).toEqual([
+      'POSITION_UNKNOWN@7',
+      'POSITION_UNKNOWN@7',
+      'POSITION_UNKNOWN@8',
+      'POSITION_UNKNOWN@9',
+    ]);
+    expect(g30.cutMs).toBe(none.cutMs);
+  });
+
   it('a program with none of them: the same number to the millisecond, assumed offset or not', () => {
     // The golden program above, and a two-tool Masso job (a tool change moves Z's frame,
     // which the work frame sees through: still complete).

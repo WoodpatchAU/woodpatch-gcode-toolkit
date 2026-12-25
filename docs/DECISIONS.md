@@ -4248,7 +4248,11 @@ the machine with its home and parking positions.
 the start (`workOffsets: {}`, `toolLengthOffsetAtStart: 'off'`). A planes program sets
 G54.1 P100 in machine terms and stops at M0 until the operator reads work Z0 at machine
 Z = the safe height, which checks the whole Z offset, so its Z moves are machine
-positions and its estimate stays complete.
+positions and its estimate stays complete. X and Y need no such check: the programs
+never move them in machine terms (the generator writes G53 only for Z: the retract and
+the return), and P100's X and Y zero is set at where the tool stands under G54, so
+every X and Y move is between two work positions the program itself relates. Nothing in
+the estimate hangs on where G54's X and Y zero is.
 
 **Not done.** The first move from the start position is still timed from where the
 program's numbers put the start. Where the machine really stands when the job starts
