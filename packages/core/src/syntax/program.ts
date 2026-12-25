@@ -58,6 +58,11 @@ export interface LineEdit {
  * line ending. Text outside the edited spans is untouched, byte for byte. This is
  * the primitive every transform (Phase 4) is built on.
  *
+ * One exception to "untouched": a line with a `*nn` checksum that was right before the
+ * edit gets it recomputed, so the edited line is still accepted by a controller that
+ * checks them (it rejects a line whose checksum doesn't match). A checksum that was
+ * already wrong is left as it was: the controller rejects the line either way.
+ *
  * Edits must lie within the line and must not overlap; violating that is a
  * programming error and throws a RangeError. G-code input never throws.
  */
@@ -78,7 +83,41 @@ export function editLine(line: Line, edits: readonly LineEdit[]): Line {
     pos = e.span.end;
   }
   text += line.text.slice(pos);
-  return makeLine(text, line.eol, line.lineNo);
+  const edited = makeLine(text, line.eol, line.lineNo);
+  const was = line.tokens.find((t) => t.kind === 'checksum');
+  const now = edited.tokens.find((t) => t.kind === 'checksum');
+  if (!was || !now || was.value !== lineChecksum(line.text.slice(0, was.span.start))) return edited;
+  const sum = lineChecksum(text.slice(0, now.span.start));
+  if (sum === now.value) return edited;
+  return makeLine(
+    `${text.slice(0, now.span.start)}*${sum}${text.slice(now.span.end)}`,
+    line.eol,
+    line.lineNo,
+  );
+}
+
+/**
+ * The `*nn` line checksum (RepRap, Marlin): the exclusive-or of every byte of the line
+ * before the `*`, line number included.
+ */
+export function lineChecksum(text: string): number {
+  // Over the UTF-8 bytes, as a controller sees them; written out, since the core runs
+  // without the platform's TextEncoder in its types.
+  let sum = 0;
+  for (const ch of text) {
+    const c = ch.codePointAt(0) as number;
+    if (c < 0x80) sum ^= c;
+    else if (c < 0x800) sum ^= (0xc0 | (c >> 6)) ^ (0x80 | (c & 0x3f));
+    else if (c < 0x10000)
+      sum ^= (0xe0 | (c >> 12)) ^ (0x80 | ((c >> 6) & 0x3f)) ^ (0x80 | (c & 0x3f));
+    else
+      sum ^=
+        (0xf0 | (c >> 18)) ^
+        (0x80 | ((c >> 12) & 0x3f)) ^
+        (0x80 | ((c >> 6) & 0x3f)) ^
+        (0x80 | (c & 0x3f));
+  }
+  return sum;
 }
 
 /** Returns a new program with `line` in place of the line with the same number. */

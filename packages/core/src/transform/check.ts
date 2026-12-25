@@ -29,6 +29,8 @@ const MAX_ERRORS = 20;
 export interface MappedCheck {
   readonly errors: Diagnostic[];
   readonly warnings: Diagnostic[];
+  /** The original moved before it stated its units, so they were assumed. */
+  readonly unitsAssumed: boolean;
 }
 
 /**
@@ -42,16 +44,19 @@ export function checkMapped(
   dialect: Dialect,
   skips: Skips,
   leftAsWritten: ReadonlyMap<number, ReadonlySet<Axis>>,
+  units: 'mm' | 'inch' = 'mm',
 ): MappedCheck {
   const errors: Diagnostic[] = [];
   const warnings: Diagnostic[] = [];
   const deletable = original.lines.some((_, i) => skips.deletable(i));
   let refused = 0;
+  let unitsAssumed = false;
   /** Where the ORIGINAL stops in the preview, per switch position: said once, at the end. */
   const stops: { blockDelete: boolean; line: number; message: string | undefined }[] = [];
   for (const blockDelete of deletable ? [false, true] : [false]) {
-    const was = interpret(original, { dialect, blockDelete });
-    const now = interpret(result, { dialect, blockDelete });
+    const was = interpret(original, { dialect, blockDelete, units });
+    const now = interpret(result, { dialect, blockDelete, units });
+    if (was.diagnostics.some((d) => d.code === 'SEMANTIC_UNITS_ASSUMED')) unitsAssumed = true;
     if (!was.completed) {
       // The original already stops in the preview: only what it ran can be compared.
       const why = [...was.diagnostics].reverse().find((d) => d.severity === 'error');
@@ -132,7 +137,7 @@ export function checkMapped(
       message: `…and ${refused - MAX_ERRORS} more lines like these`,
       line: 0,
     });
-  return { errors, warnings };
+  return { errors, warnings, unitsAssumed };
 }
 
 /** Why the result's step isn't the original's step mapped, or null. No allocation per step. */
