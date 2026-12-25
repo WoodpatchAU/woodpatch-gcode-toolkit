@@ -774,7 +774,7 @@ describe('moves between work frames', () => {
     expect(r.workOffsetAssumed).toBe(false);
   });
 
-  it('an extended offset set from the active one (G10 L20.1), then selected: complete', () => {
+  it('an extended offset set from the active one (G10 L20.1), then selected', () => {
     const src = [
       'G21 G90 G17 G94 G54',
       'G53 G0 Z-10',
@@ -788,7 +788,19 @@ describe('moves between work frames', () => {
       'G0 X10 Y10',
       'M30',
     ].join('\n');
-    const r = est(src, MACHINE, { dialect: MASSO_G3 });
+    // X and Y under P100 are work positions, as under G54. Z is P100's, set in machine
+    // terms, but a G92 or tool length offset on the controller would shift it: unknown...
+    const bare = est(src, MACHINE, { dialect: MASSO_G3 });
+    expect(bare.unknowns.map((u) => `${u.reason}@${u.line}`)).toEqual([
+      'POSITION_UNKNOWN@7',
+      'POSITION_UNKNOWN@8',
+    ]);
+    // ...unless the caller states neither is in force (the calibration tools do).
+    const r = est(src, MACHINE, {
+      dialect: MASSO_G3,
+      workOffsets: {},
+      toolLengthOffsetAtStart: 'off',
+    });
     expect(r.unknowns).toEqual([]);
     expect(r.complete).toBe(true);
   });
