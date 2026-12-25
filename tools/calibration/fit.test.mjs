@@ -12,9 +12,9 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import process from 'node:process';
-import { describe, it } from 'node:test';
+import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { FIT_FORMAT, FitError, RULES, fitFactors, noise, runFit } from './fit.mjs';
+import { FIT_FORMAT, FitError, RULES, fitFactors, noise, runFit, summary } from './fit.mjs';
 import { generatePrograms, readSetup, runsTemplate } from './programs.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -255,6 +255,9 @@ function session({ events = true } = {}) {
 
 describe('runFit, end to end on the fictional example', () => {
   const { runs, bytes } = session();
+  // The in-process fit takes the session straight from memory; the command line, below,
+  // reads the same session from files. Two independent ways in, so a command line that
+  // misread a file would give other bytes, not the same wrong ones (review).
   const input = (over = {}) => ({
     recordText: EXAMPLE,
     runsText: JSON.stringify(runs),
@@ -266,6 +269,18 @@ describe('runFit, end to end on the fictional example', () => {
     ...over,
   });
   const result = runFit(input());
+  // The same session as files on disk, outside the repo, for the command line.
+  const base = mkdtempSync(join(tmpdir(), 'fit-'));
+  after(() => rmSync(base, { recursive: true, force: true }));
+  const files = {
+    recordPath: join(base, 'record.json'),
+    runsPath: join(base, 'runs.json'),
+    programsDir: join(base, 'programs'),
+  };
+  mkdirSync(files.programsDir);
+  for (const [f, b] of bytes) writeFileSync(join(files.programsDir, f), b);
+  writeFileSync(files.recordPath, EXAMPLE);
+  writeFileSync(files.runsPath, JSON.stringify(runs));
 
   it('fits the motion programs at 100/100 and recovers the factors', () => {
     assert.equal(result.format, FIT_FORMAT);
@@ -326,43 +341,44 @@ describe('runFit, end to end on the fictional example', () => {
     assert.throws(() => runFit(input({ runsText: JSON.stringify(mixed) })), /mix timing methods/);
   });
 
-  it('writes fit.json and fit.txt from the command line, the same bytes twice, outside the repo only', () => {
-    const base = mkdtempSync(join(tmpdir(), 'fit-'));
-    const dir = join(base, 'programs');
-    mkdirSync(dir);
-    for (const [f, b] of bytes) writeFileSync(join(dir, f), b);
-    writeFileSync(join(base, 'record.json'), EXAMPLE);
-    writeFileSync(join(base, 'runs.json'), JSON.stringify(runs));
+  it('the command line writes the bytes of the fit in process, and only outside the repo', () => {
+    // Two independent fits of the same session, one here from memory and one in another
+    // process from the files, must give the same bytes. That shows the fit repeats
+    // across processes, the command line writes what the library computes, and it read
+    // its files correctly. (It used to run the command line twice: the same wrong bytes
+    // twice would have passed.) The expected bytes are this test's own serialising of
+    // the library's result, never anything the command line wrote.
     const cli = (out) =>
       spawnSync(
         process.execPath,
         [
           join(HERE, 'fit.mjs'),
           '--record',
-          join(base, 'record.json'),
+          files.recordPath,
           '--runs',
-          join(base, 'runs.json'),
+          files.runsPath,
           '--programs',
-          dir,
+          files.programsDir,
           '--out',
           out,
         ],
         { encoding: 'utf8' },
       );
-    const a = cli(join(base, 'a'));
-    assert.equal(a.status, 0, a.stderr);
-    const b = cli(join(base, 'b'));
-    assert.equal(b.status, 0, b.stderr);
-    for (const f of ['fit.json', 'fit.txt']) {
-      assert.equal(
-        readFileSync(join(base, 'a', f), 'utf8'),
-        readFileSync(join(base, 'b', f), 'utf8'),
-        f,
-      );
-    }
+    const run = cli(join(base, 'out'));
+    assert.equal(run.status, 0, run.stderr);
+    const json = readFileSync(join(base, 'out', 'fit.json'), 'utf8');
+    // Three fields belong to the environment, not to the fit: the Node version and the
+    // toolkit's commit and state. Both sides share them here (the same Node binary,
+    // process.execPath, and the same checkout, which nothing here writes to), so they
+    // are named and compared like everything else.
+    const written = JSON.parse(json).provenance;
+    for (const k of ['node', 'toolkitCommit', 'toolkitDirty'])
+      assert.equal(written[k], result.provenance[k], `provenance.${k}`);
+    assert.equal(json, `${JSON.stringify(result, null, 2)}\n`, 'fit.json');
+    assert.equal(readFileSync(join(base, 'out', 'fit.txt'), 'utf8'), summary(result), 'fit.txt');
+
     const inside = cli(join(REPO, 'fit-out'));
     assert.equal(inside.status, 1);
     assert.match(inside.stderr, /inside the toolkit repository/);
-    rmSync(base, { recursive: true, force: true });
   });
 });
