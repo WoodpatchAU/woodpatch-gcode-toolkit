@@ -5,9 +5,10 @@ import type { Dialect } from '../dialect/profiles.js';
 import { interpret } from '../interp/interpret.js';
 import { editLine, parse, write, type LineEdit } from '../syntax/program.js';
 import type { ModalState, Position, Step } from '../interp/types.js';
-import { arcPoint, startAngle } from '../path/path.js';
 import type { Diagnostic, Line, Program, WordToken } from '../syntax/types.js';
 import { formatConverted, MAX_WRITTEN, writable } from './format.js';
+import { skipsOf, type SkipRange } from './skips.js';
+import { midpoint } from './check.js';
 
 /**
  * Units conversion (parcel 4b, ADR-0034): every length and feed the program writes,
@@ -216,65 +217,25 @@ export function convertUnits(
     ws.some((w) => w.letter === 'G' && MOTION.has(num0(w) ?? -1));
   // Everything below is near-linear in the program's length, whatever its ranges
   // (ADR-0040: every pass near-linear; review of #37: two range shapes were quadratic).
+  // The ranges come from the module every transform shares (skips.ts).
+  const skips = skipsOf(program, dialect);
+  for (const u of skips.unclear)
+    error((lines0[u.index] as Line).lineNo, 'TRANSFORM_CONTROL_FLOW', u.message);
+  const ranges = skips.ranges;
   const skipFrom = new Map<number, number>(); // a line in a range → its latest M66 line
   let skipRanges = 0;
-  // Each range: the lines it may hold (counted generously: up to the S-th line of code
-  // after the M66, so blank and comment lines can't shorten it) and the lines it SURELY
-  // holds (the first S physical lines, however Masso counts; review of #37: the generous
-  // count is right for refusing, wrong for exempting).
-  interface Range {
-    readonly at: number; // the M66's index
-    readonly end: number; // the last index it may hold
-    readonly sure: number; // the last index it surely holds
-  }
-  const ranges: Range[] = [];
-  if (dialect.interpreter.m66 === 'masso-wait') {
-    // Lines of code (any word but N) in order, and how many come before each line.
-    const code: number[] = [];
-    const codeBefore = new Int32Array(N + 1);
+  {
     // How many lines before each one have a word that moves (X, Y, Z, R).
     const movesBefore = new Int32Array(N + 1);
     allWords.forEach((ws, i) => {
-      if (ws.some((w) => w.letter !== 'N')) code.push(i);
-      codeBefore[i + 1] = code.length;
       movesBefore[i + 1] =
         (movesBefore[i] as number) + (ws.some((w) => 'XYZR'.includes(w.letter)) ? 1 : 0);
     });
-    lines0.forEach((line, i) => {
-      const ws = allWords[i] as WordToken[];
-      if (!ws.some((w) => w.letter === 'M' && num0(w) === 66)) return;
-      // S counts lines, so only a single whole number has a meaning anyone can rely on.
-      // S1.5 may skip one line or two (rounded, truncated?), and "S2 S1" either; read
-      // from the TEXT, since 1.9999999999999999 parses to 2 (review of #37). Refused,
-      // rather than guessing.
-      const sWords = ws.filter((w) => w.letter === 'S');
-      const sw = sWords[0];
-      const text = sw?.value ? line.text.slice(sw.value.span.start, sw.value.span.end) : '';
-      // A count below zero isn't one either (S-0 is zero, and fine).
-      const whole = /^\s*[+-]?\d+(\.0*)?\s*$/.test(text);
-      const spaced = !whole && /^\s*[+-]?[\d\s]+(\.[0\s]*)?$/.test(text);
-      if (sWords.length > 1 || (sw && (!whole || (num0(sw) ?? 0) < 0))) {
-        error(
-          line.lineNo,
-          'TRANSFORM_CONTROL_FLOW',
-          sWords.length > 1
-            ? 'This M66 has more than one S, so how many lines it skips is unclear. Refusing'
-            : spaced
-              ? `M66 S${text.trim()} is written with a space inside the number, so how many lines it skips is unclear. Refusing`
-              : whole
-                ? `M66 S${text.trim()} is a negative number of lines, so what it skips is unclear. Refusing`
-                : `M66 S${text.trim()} isn't a whole number of lines, so how many lines it skips is unclear. Refusing`,
-        );
-        return;
-      }
-      const n = sw ? Math.max(0, Math.trunc(num0(sw) ?? 0)) : 0;
-      if (n === 0 || i + 1 >= N) return; // skips nothing
-      // The n-th line of code after the M66, or the end of the file.
-      const k = (codeBefore[i + 1] as number) + n - 1;
-      const end = k < code.length ? (code[k] as number) : N - 1;
-      ranges.push({ at: i, end, sure: Math.min(i + n, N - 1) });
-      // Only a range that moves can disturb a carry (a dwell alone can't).
-      if ((movesBefore[end + 1] as number) - (movesBefore[i + 1] as number) > 0) skipRanges++;
+    // Only a range that moves can disturb a carry (a dwell alone can't).
+    for (const r of ranges)
+      if ((movesBefore[r.end + 1] as number) - (movesBefore[r.at + 1] as number) > 0) skipRanges++;
+    skips.skippedBy.forEach((at, i) => {
+      if (at >= 0) skipFrom.set((lines0[i] as Line).lineNo, (lines0[at] as Line).lineNo);
     });
   }
 
@@ -301,7 +262,6 @@ export function convertUnits(
     ranges.forEach((r, id) => startsAt[r.at + 1]?.push(id));
     const endsAfter: number[][] = Array.from({ length: N }, () => []);
     ranges.forEach((r, id) => endsAfter[r.end]?.push(id));
-    const stack: number[] = []; // active ranges by start; the top is the latest
     const sureHeap: number[] = []; // ids, a min-heap on .sure (lazily pruned)
     const ended = new Uint8Array(ranges.length);
     const motions = new Map<number | null, number>(); // motion before → active count
@@ -309,7 +269,8 @@ export function convertUnits(
       sureHeap.push(id);
       for (let c = sureHeap.length - 1; c > 0;) {
         const p = (c - 1) >> 1;
-        if ((ranges[sureHeap[p] as number] as Range).sure <= (ranges[id] as Range).sure) break;
+        if ((ranges[sureHeap[p] as number] as SkipRange).sure <= (ranges[id] as SkipRange).sure)
+          break;
         sureHeap[c] = sureHeap[p] as number;
         sureHeap[p] = id;
         c = p;
@@ -323,7 +284,7 @@ export function convertUnits(
         const l = 2 * c + 1;
         const r = l + 1;
         let m = c;
-        const sure = (x: number) => (ranges[sureHeap[x] as number] as Range).sure;
+        const sure = (x: number) => (ranges[sureHeap[x] as number] as SkipRange).sure;
         if (l < sureHeap.length && sure(l) < sure(m)) m = l;
         if (r < sureHeap.length && sure(r) < sure(m)) m = r;
         if (m === c) break;
@@ -334,27 +295,23 @@ export function convertUnits(
     let active = 0;
     for (let i = 0; i < N; i++) {
       for (const id of startsAt[i] as number[]) {
-        stack.push(id);
         heapPush(id);
-        const m = textMotion[(ranges[id] as Range).at] ?? null;
+        const m = textMotion[(ranges[id] as SkipRange).at] ?? null;
         motions.set(m, (motions.get(m) ?? 0) + 1);
         active++;
       }
-      while (stack.length && ended[stack[stack.length - 1] as number]) stack.pop();
       while (sureHeap.length && ended[sureHeap[0] as number]) heapPop();
       if (active > 0) {
         inRange[i] = 1;
-        const top = ranges[stack[stack.length - 1] as number] as Range;
-        skipFrom.set((lines0[i] as Line).lineNo, (lines0[top.at] as Line).lineNo);
         if (motionWord(allWords[i] as WordToken[])) {
-          const nearest = (ranges[sureHeap[0] as number] as Range).sure;
+          const nearest = (ranges[sureHeap[0] as number] as SkipRange).sure;
           const before = motions.size === 1 ? ([...motions.keys()][0] ?? null) : MIXED;
           motionLines.push({ i, from: Math.max(i + 1, nearest + 1), before });
         }
       }
       for (const id of endsAfter[i] as number[]) {
         ended[id] = 1;
-        const m = textMotion[(ranges[id] as Range).at] ?? null;
+        const m = textMotion[(ranges[id] as SkipRange).at] ?? null;
         const left = (motions.get(m) ?? 1) - 1;
         if (left) motions.set(m, left);
         else motions.delete(m);
@@ -1034,13 +991,6 @@ function modeDifference(t: TextState, run: ModalState, line: Line | undefined): 
       diffs.push(`under ${run.motion}${text === null ? '' : ` (the text says ${text})`}`);
   }
   return diffs.length ? diffs.join(', ') : null;
-}
-
-/** The point halfway along an arc, in machine coordinates. */
-function midpoint(a: Extract<Step, { kind: 'arc' }>): Position {
-  const p = new Float64Array(3);
-  arcPoint(a, startAngle(a), 0.5, p, 0);
-  return { ...a.to, X: p[0] as number, Y: p[1] as number, Z: p[2] as number };
 }
 
 /** How two runs of one line differ, in words, or null if they don't (see the final check). */

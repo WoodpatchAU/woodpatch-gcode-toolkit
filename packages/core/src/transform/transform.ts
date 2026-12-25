@@ -9,6 +9,8 @@ import { invalidOp, mapOf, type GeometricOp, type TransformOp } from './map.js';
 import { arcsToLines } from './arcs.js';
 import { overrideFeed, overrideSpindle } from './override.js';
 import { convertUnits } from './units.js';
+import { skipsOf } from './skips.js';
+import { checkMapped } from './check.js';
 
 /**
  * Transforms (parcel 4a, ADR-0033): translate, rotate, mirror and scale a program by
@@ -109,6 +111,17 @@ const MODELLED_G = new Set([
 ]);
 const MOTION = new Set([0, 1, 2, 3, 73, 80, 81, 82, 83, 84, 85, 86, 89]);
 const CYCLES = new Set([73, 81, 82, 83, 84, 85, 86, 89]);
+/**
+ * Codes that set a mode this walk reads: distance (G90/G91), arc centres (G90.1/G91.1),
+ * the plane, and units. With MOTION, a line that may not run is refused for any of them:
+ * the lines after it would be written for a mode they may not run in.
+ */
+const WALK_MODE_G = new Set([17, 18, 19, 20, 21, 90, 90.1, 91, 91.1]);
+
+/** How the walk treats a motion: a line (G0, G1), an arc, a cycle, or G80. */
+function motionKind(g: number): 'line' | 'arc' | 'cycle' | 'cancel' {
+  return g === 2 || g === 3 ? 'arc' : CYCLES.has(g) ? 'cycle' : g === 80 ? 'cancel' : 'line';
+}
 
 interface Findings {
   errors: Diagnostic[];
@@ -156,17 +169,89 @@ function applyOne(program: Program, op: GeometricOp, dialect: Dialect) {
    * exact transformed moves total minus what the written ones do. Each incremental
    * word absorbs it, so 10,000 small steps don't drift (review of toolkit #33).
    */
-  const carry: Record<Axis, number> = { X: 0, Y: 0, Z: 0 };
+  const carryRuns: Record<Axis, number> = { X: 0, Y: 0, Z: 0 };
+  /**
+   * A line that may not run (see skips.ts) carries its rounding in a chain of its own,
+   * as in the units conversion (review of #37): the lines that always run then sum
+   * exactly whether it runs or not, and so do the lines that may not.
+   */
+  const carrySkips: Record<Axis, number> = { X: 0, Y: 0, Z: 0 };
+  let carry = carryRuns;
+  /**
+   * Lines that may not run: "/" where block delete is a switch, and lines a Masso M66
+   * may skip. The same module serves every transform, so none can forget one of them.
+   */
+  const skips = skipsOf(program, dialect);
+  for (const u of skips.unclear)
+    error((program.lines[u.index] as Line).lineNo, 'TRANSFORM_CONTROL_FLOW', u.message);
+  /**
+   * M66 ranges are each met or not on their own, so one carry chain can't serve two of
+   * them: an incremental word that doesn't convert exactly in one is refused (as in
+   * the units conversion). Only ranges that move count. "/" lines all follow one switch.
+   */
+  const movingRanges = skips.ranges.filter((r) => {
+    for (let i = r.at + 1; i <= r.end; i++)
+      if (
+        (program.lines[i] as Line).tokens.some((t) => t.kind === 'word' && 'XYZ'.includes(t.letter))
+      )
+        return true;
+    return false;
+  }).length;
+  /**
+   * Per line: whether a later line relies on the modal motion in force after it (it has
+   * words a motion reads, and no motion word of its own), before a motion word on a line
+   * that always runs replaces it. Generous: a word is enough.
+   */
+  const reliedOn = new Uint8Array(program.lines.length);
+  {
+    let relies = false;
+    for (let i = program.lines.length - 1; i >= 0; i--) {
+      reliedOn[i] = relies ? 1 : 0;
+      const ws = (program.lines[i] as Line).tokens.filter((t): t is WordToken => t.kind === 'word');
+      const own = ws.some(
+        (w) => w.letter === 'G' && w.value?.kind === 'number' && MOTION.has(w.value.value),
+      );
+      if (own && !skips.mayNotRun(i)) relies = false;
+      else if (!own && ws.some((w) => 'XYZIJKRQ'.includes(w.letter))) relies = true;
+    }
+  }
+  /** Axes whose position depends on whether a line that may not run ran: its line. */
+  const uncertain = new Map<Axis, number>();
+  /** Per line: the axes the result is NOT expected to map (left as written), for the check. */
+  const leftAsWritten = new Map<number, ReadonlySet<Axis>>();
+  const ALL_AXES: ReadonlySet<Axis> = new Set(['X', 'Y', 'Z']);
+  /**
+   * Axes the program has stated in absolute terms (on a line that always runs). Until
+   * then an axis is wherever the machine started, in both programs, so the check can't
+   * compare an output axis fed by one that isn't stated yet.
+   */
+  const stated = new Set<Axis>();
+  const notYetMapped = (): Set<Axis> => {
+    const out = new Set<Axis>(untransformed);
+    if (!identityXY) {
+      if (diag) {
+        if (!stated.has('X')) out.add('X');
+        if (!stated.has('Y')) out.add('Y');
+      } else if (!stated.has('X') || !stated.has('Y')) {
+        out.add('X');
+        out.add('Y');
+      }
+    }
+    if (!identityZ && !stated.has('Z')) out.add('Z');
+    return out;
+  };
   let sawAbsoluteXY = false;
   const repeatLetter = dialect.interpreter.cycleRepeat.letter;
 
   const flipFor = (p: Plane) => (p === 'XY' ? det < 0 : p === 'ZX' ? m.a < 0 : m.d < 0);
 
   const lines: Line[] = [];
-  for (const line of program.lines) {
+  for (const [index, line] of program.lines.entries()) {
     const words = line.tokens.filter((t): t is WordToken => t.kind === 'word');
     const edits: LineEdit[] = [];
     const n = line.lineNo;
+    const mayNotRun = skips.mayNotRun(index);
+    carry = mayNotRun ? carrySkips : carryRuns;
     const num = (w: WordToken | undefined) => (w?.value?.kind === 'number' ? w.value.value : null);
     const first = (letter: string) => words.find((w) => w.letter === letter);
 
@@ -228,7 +313,39 @@ function applyOne(program: Program, op: GeometricOp, dialect: Dialect) {
       else if (g === 28.1 || g === 30.1) skip = 'set';
       else if (MOTION.has(g)) ownMotion = g;
     }
+    const motionBefore = motion;
     if (ownMotion !== null) motion = ownMotion;
+
+    // A mode set on a line that may not run is in force afterwards only if it ran, so
+    // no one transformed program is right for the lines after it.
+    // Feed, spindle and tool words don't matter to the geometry, so only the modes this
+    // walk reads are refused.
+    if (mayNotRun) {
+      const set = words
+        .filter((w) => w.letter === 'G')
+        .map((w) => num(w))
+        .filter(
+          (g): g is number =>
+            g !== null &&
+            (WALK_MODE_G.has(g) ||
+              // A motion word matters only if a later line relies on it, and it's
+              // handled differently from the motion before it: G0 and G1 map alike.
+              (MOTION.has(g) &&
+                reliedOn[index] === 1 &&
+                motionKind(g) !== (motionBefore === null ? null : motionKind(motionBefore)))),
+        );
+      if (set.length) {
+        const codes = set.map((g) => `G${g}`).join(' ');
+        const by = skips.skippedBy[index] ?? -1;
+        error(
+          n,
+          'TRANSFORM_CONTROL_FLOW',
+          skips.deletable(index)
+            ? `This line starts with "/", so the controller skips it when block delete is on, and it sets ${codes}: the lines after it run in one mode or another depending on the switch, and no one transformed program is right for both. Take the "/" off this line if the job runs with block delete off, or delete the line if it runs with it on, then transform`
+            : `M66 at line ${(program.lines[by] as Line).lineNo} skips this line when its input condition is met, and this line sets ${codes}: the lines after it run in one mode or another depending on the input, and no one transformed program is right for both. Move ${codes} to a line the M66 doesn't skip, then transform`,
+        );
+      }
+    }
     const unit = inch ? 25.4 : 1;
     const minDecimals = inch ? 4 : 3;
     const tx = m.tx / unit;
@@ -277,6 +394,7 @@ function applyOne(program: Program, op: GeometricOp, dialect: Dialect) {
           'TRANSFORM_G10',
           'G10 sets offsets in machine terms: its axis words were left as they are',
         );
+      leftAsWritten.set(n, ALL_AXES);
       lines.push(line);
       continue;
     }
@@ -301,10 +419,12 @@ function applyOne(program: Program, op: GeometricOp, dialect: Dialect) {
             ? 'G53 moves are in machine coordinates: left as written; they still go to the same machine position'
             : "G28/G30 go to the machine's home positions: left as written, intermediate points included",
         );
+      leftAsWritten.set(n, ALL_AXES);
       lines.push(line);
       continue;
     }
     if (skip === 'set') {
+      leftAsWritten.set(n, ALL_AXES);
       lines.push(line);
       continue;
     }
@@ -396,7 +516,20 @@ function applyOne(program: Program, op: GeometricOp, dialect: Dialect) {
         }
         if (text !== src) edits.push({ span: w.value.span, text });
       }
-      if (carryAxis) carry[carryAxis] = (target - written) * unit * times;
+      if (carryAxis) {
+        carry[carryAxis] = (target - written) * unit * times;
+        severalRanges(carryAxis, letter);
+      }
+    };
+    /** Refuses rounding that can't be carried: inside one of several M66 ranges. */
+    const severalRanges = (axis: Axis, letter: string) => {
+      if (movingRanges < 2 || (skips.skippedBy[index] ?? -1) < 0) return;
+      if (Math.abs(carry[axis]) <= 1e-9) return;
+      error(
+        n,
+        'TRANSFORM_CONTROL_FLOW',
+        `This incremental ${letter} doesn't transform exactly, inside one of several M66 skip ranges that are each met on their own, so its rounding can't be carried. Refusing`,
+      );
     };
     /** Refuses a result no controller could read: non-finite, or past MAX_WRITTEN. */
     const inRange = (letter: string, v: number): boolean => {
@@ -436,7 +569,10 @@ function applyOne(program: Program, op: GeometricOp, dialect: Dialect) {
         after.value ? line.text.slice(after.value.span.start, after.value.span.end) : '',
         minDecimals,
       );
-      if (carryAxis) carry[carryAxis] = (target - Number(text)) * unit * times;
+      if (carryAxis) {
+        carry[carryAxis] = (target - Number(text)) * unit * times;
+        severalRanges(carryAxis, letter);
+      }
       edits.push({
         span: { start: after.span.end, end: after.span.end },
         text: ` ${l}${sep}${text}`,
@@ -477,7 +613,11 @@ function applyOne(program: Program, op: GeometricOp, dialect: Dialect) {
           if (wx) out.add('Y');
           if (wy) out.add('X');
         }
-        for (const a of out) carry[a] = 0;
+        for (const a of out) {
+          carry[a] = 0;
+          // A line that always runs fixes the position for both chains.
+          if (!mayNotRun) carrySkips[a] = 0;
+        }
       }
       if (m.axisAligned) {
         if (diag) {
@@ -512,10 +652,13 @@ function applyOne(program: Program, op: GeometricOp, dialect: Dialect) {
       const y = wy ? num(wy) : missing('Y');
       if (x === null || y === null) {
         const which = x === null ? lx : ly;
+        const from = axes ? uncertain.get(which as Axis) : undefined;
         error(
           n,
           'TRANSFORM_UNKNOWN_POSITION',
-          `The ${which} this line starts from isn't known here (no earlier ${which}, or after a machine-coordinate or home move), so it can't be rotated. Give it explicitly`,
+          from !== undefined
+            ? `The ${which} this line starts from depends on whether line ${from} ran (it may be skipped: a "/" line, or one an M66 skips), so it can't be rotated. Give ${which} explicitly here`
+            : `The ${which} this line starts from isn't known here (no earlier ${which}, or after a machine-coordinate or home move), so it can't be rotated. Give it explicitly`,
         );
         return;
       }
@@ -529,7 +672,10 @@ function applyOne(program: Program, op: GeometricOp, dialect: Dialect) {
     const zWord = (w: WordToken | undefined, point: boolean) => {
       if (!w) return;
       const oz = point ? tz : 0;
-      if (point) carry.Z = 0;
+      if (point) {
+        carry.Z = 0;
+        if (!mayNotRun) carrySkips.Z = 0;
+      }
       if (needsNumber(w, !(m.sz === 1 && oz === 0)) && num(w) !== null)
         rewrite(w, 'Z', m.sz * (num(w) as number) + oz, w, point ? undefined : 'Z', reps);
     };
@@ -665,7 +811,18 @@ function applyOne(program: Program, op: GeometricOp, dialect: Dialect) {
       const v = num(w);
       if (v === null) continue;
       cur[a] = absolute ? v * unit : cur[a] === null ? null : (cur[a] as number) + reps * v * unit;
+      // After a line that may not run, the position is one of two: unknown.
+      if (mayNotRun) {
+        cur[a] = null;
+        uncertain.set(a, n);
+      } else if (absolute) {
+        uncertain.delete(a);
+        // A cycle's Z is the hole's bottom: the tool ends at its start height or R.
+        if (!(cycle && a === 'Z')) stated.add(a);
+      }
     }
+    const unmapped = notYetMapped();
+    if (unmapped.size) leftAsWritten.set(n, unmapped);
 
     lines.push(edits.length ? editLine(line, dedupe(edits)) : line);
   }
@@ -687,11 +844,13 @@ function applyOne(program: Program, op: GeometricOp, dialect: Dialect) {
       line: w.line,
     });
   if (f.errors.length) return { ok: false as const, program, diagnostics };
-  return {
-    ok: true as const,
-    program: { ...program, lines, diagnostics: lines.flatMap((l) => l.diagnostics) },
-    diagnostics,
-  };
+  const result = { ...program, lines, diagnostics: lines.flatMap((l) => l.diagnostics) };
+  // The belt: run both programs and check every move of the result
+  // against the original's, mapped. Whatever the walk above missed shows here.
+  const check = checkMapped(program, result, m, dialect, skips, leftAsWritten);
+  if (check.errors.length)
+    return { ok: false as const, program, diagnostics: [...check.errors, ...diagnostics] };
+  return { ok: true as const, program: result, diagnostics: [...diagnostics, ...check.warnings] };
 }
 
 /** Drops exact duplicate edits (a word touched twice by overlapping roles). */

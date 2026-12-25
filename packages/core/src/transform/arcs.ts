@@ -57,6 +57,27 @@ const MOTION_G = new Set([0, 1, 2, 3, 33, 38.2, 38.3, 38.4, 38.5, 73, 76, 80, 81
 /** Caps, so a tiny tolerance on a huge arc can't produce a file nothing can load. */
 const MAX_CHORDS_PER_ARC = 100_000;
 const MAX_OUTPUT_LINES = 2_000_000;
+/**
+ * Chords worked out in all, the comparison runs included: an arc in a long loop is a
+ * few lines of input but can run millions of times, each needing its own chords.
+ */
+const MAX_CHORD_WORK = 2 * MAX_OUTPUT_LINES;
+
+/** Whether two runs of an arc line are the same arc: everything the chords are made from. */
+const sameArc = (a: Arc, b: Arc) =>
+  a.plane === b.plane &&
+  a.clockwise === b.clockwise &&
+  a.radius === b.radius &&
+  a.endRadius === b.endRadius &&
+  a.sweep === b.sweep &&
+  a.feed.mode === b.feed.mode &&
+  ORDER.every(
+    (x) =>
+      a.from[x] === b.from[x] &&
+      a.to[x] === b.to[x] &&
+      a.centre[x] === b.centre[x] &&
+      a.offset[x] === b.offset[x],
+  );
 
 const num = (w: WordToken | undefined) => (w?.value?.kind === 'number' ? w.value.value : null);
 
@@ -93,8 +114,11 @@ export function arcsToLines(
     });
     for (const s of run.steps) {
       if (s.file) continue;
-      if (s.kind === 'arc')
-        (executions.get(s.line) ?? executions.set(s.line, []).get(s.line))?.push(s);
+      if (s.kind !== 'arc') continue;
+      // A run that repeats one already seen needs nothing more: a loop re-running the
+      // same arc is kept once (the last run is the likeliest repeat).
+      const seen = executions.get(s.line) ?? executions.set(s.line, []).get(s.line);
+      if (seen && !(seen.length && sameArc(seen[seen.length - 1] as Arc, s))) seen.push(s);
     }
     // A run that stopped never saw the rest: an arc there, or one that runs again after
     // the stop in other modes, would be converted blind (review of #37 and #40).
@@ -144,6 +168,25 @@ export function arcsToLines(
     inRange(n, options.lines) &&
     runs.every((a) => inBand(Math.max(a.radius, a.endRadius), options.radius));
   const anySelected = [...executions].some(([n, runs]) => selects(n, runs));
+  // The work, before any is done: every distinct run of a selected arc needs its chords.
+  {
+    // At least three quarters of the tolerance is left for the chord after rounding
+    // (see below), so half of it never counts too few.
+    const tol = tolerance / 2;
+    let work = 0;
+    for (const [n, runs] of executions) {
+      if (!selects(n, runs)) continue;
+      for (const a of runs) work += Math.min(chordsNeeded(a, tol), MAX_CHORDS_PER_ARC + 1);
+      if (work > MAX_CHORD_WORK) break;
+    }
+    if (work > MAX_CHORD_WORK)
+      error(
+        0,
+        'TRANSFORM_TOO_LARGE',
+        `The arcs selected run so many times (a loop or subroutine around them) that their chords at ${tolerance} mm would pass ${MAX_CHORD_WORK.toLocaleString('en-AU')} lines. Use a larger tolerance, or convert fewer arcs`,
+      );
+    if (errors.length) return { ok: false, program, diagnostics: errors };
+  }
   const eolDefault = program.lines.find((l) => l.eol)?.eol ?? '\n';
   const places = { mm: 3, inch: 4 };
   // Whether the motion mode in force (in text order) was set by a converted arc, which
@@ -251,17 +294,20 @@ export function arcsToLines(
     const minPlaces = Math.max(places[units], Math.ceil(-Math.log10(tol / (2 * Math.sqrt(3)))));
     const rounding = (Math.sqrt(3) / 2) * 10 ** -minPlaces;
     const sagitta = (tol - rounding) / k;
-    const texts = runs.map((a) =>
-      chordLines(a, line, words, {
-        k,
-        absolute,
-        minPlaces,
-        sagitta,
-        motionWord: explicitArc,
-      }),
-    );
-    const ref = texts[0] as { count: number; lines: string[]; outOfRange?: boolean };
-    if (texts.some((t) => t.outOfRange))
+    const chordsOf = (a: Arc) =>
+      chordLines(a, line, words, { k, absolute, minPlaces, sagitta, motionWord: explicitArc });
+    const ref = chordsOf(runs[0] as Arc);
+    // The other runs, one at a time and compared as they're made: none is kept, and the
+    // first that differs (or is out of range) settles it.
+    const refText = ref.lines.join('\n');
+    let outOfRange = ref.outOfRange === true;
+    let differs = false;
+    for (let r = 1; r < runs.length && !outOfRange && !differs; r++) {
+      const t = chordsOf(runs[r] as Arc);
+      if (t.outOfRange) outOfRange = true;
+      else if (t.lines.join('\n') !== refText) differs = true;
+    }
+    if (outOfRange)
       error(
         n,
         'TRANSFORM_OUT_OF_RANGE',
@@ -273,7 +319,7 @@ export function arcsToLines(
         'TRANSFORM_TOO_LARGE',
         `This arc needs ${ref.count > 1e9 ? 'too many' : ref.count.toLocaleString('en-AU')} chords at ${tolerance} mm: more than ${MAX_CHORDS_PER_ARC.toLocaleString('en-AU')}. Use a larger tolerance`,
       );
-    else if (texts.some((t) => t.lines.join('\n') !== ref.lines.join('\n')))
+    else if (differs)
       error(
         n,
         'TRANSFORM_CONTROL_FLOW',

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { ARC_PIECE_DEGREES, arcPieceShares } from './estimate.js';
+import { ARC_PIECE_DEGREES, arcPieceShares, PLANNING } from './estimate.js';
 import {
   estimateTime,
   interpret,
@@ -804,4 +804,107 @@ describe('moves between work frames', () => {
     expect(r.unknowns).toEqual([]);
     expect(r.complete).toBe(true);
   });
+});
+
+describe('planning a long run in windows', () => {
+  // A long run with no stop is planned in part once PLANNING.window segments are held,
+  // so memory stays bounded. It must give the time planning the run whole gives.
+  const whole = (src: string, machine: EstimateMachine) => {
+    const saved = PLANNING.window;
+    try {
+      PLANNING.window = Number.MAX_SAFE_INTEGER;
+      const a = est(src, machine);
+      return a;
+    } finally {
+      PLANNING.window = saved;
+    }
+  };
+  const windowed = (src: string, machine: EstimateMachine, window: number) => {
+    const saved = PLANNING.window;
+    try {
+      PLANNING.window = window;
+      const before = PLANNING.parts;
+      const r = est(src, machine);
+      parts = PLANNING.parts - before;
+      return r;
+    } finally {
+      PLANNING.window = saved;
+    }
+  };
+  let parts = 0;
+  const same = (a: ReturnType<typeof est>, b: ReturnType<typeof est>) => {
+    // Rounded to whole ms: the sums can differ in the last bits, never by a millisecond.
+    expect(Math.abs(a.cutMs - b.cutMs)).toBeLessThanOrEqual(1);
+    expect(Math.abs(a.rapidMs - b.rapidMs)).toBeLessThanOrEqual(1);
+    expect(b.perTool.map((t) => t.tool)).toEqual(a.perTool.map((t) => t.tool));
+    a.perTool.forEach((t, i) =>
+      expect(Math.abs(t.ms - (b.perTool[i]?.ms ?? 0))).toBeLessThanOrEqual(1),
+    );
+  };
+
+  const move = fc.oneof(
+    fc.record({
+      g: fc.constantFrom('G0', 'G1'),
+      dx: fc.double({ min: -5, max: 5, noNaN: true }),
+      dy: fc.double({ min: -5, max: 5, noNaN: true }),
+    }),
+    fc.record({
+      g: fc.constantFrom('G2', 'G3'),
+      dx: fc.double({ min: 0.05, max: 8, noNaN: true }),
+      dy: fc.constant(0),
+    }),
+  );
+  const program = (moves: { g: string; dx: number; dy: number }[], feeds: number[]) => {
+    const out = ['G21 G91 G17', 'F1000'];
+    moves.forEach((mv, i) => {
+      const f = i % 7 === 0 ? ` F${feeds[i % feeds.length]}` : '';
+      if (mv.g === 'G2' || mv.g === 'G3')
+        out.push(`${mv.g} X${mv.dx.toFixed(3)} Y0 I${(mv.dx / 2).toFixed(4)} J0${f}`);
+      else out.push(`${mv.g} X${mv.dx.toFixed(3)} Y${mv.dy.toFixed(3)}${f}`);
+    });
+    out.push('M2');
+    return out.join('\n');
+  };
+
+  it('gives the time planning whole gives, whatever the window', () => {
+    fc.assert(
+      fc.property(
+        fc.array(move, { minLength: 20, maxLength: 200 }),
+        fc.array(fc.integer({ min: 50, max: 6000 }), { minLength: 1, maxLength: 4 }),
+        fc.constantFrom(undefined, 2, 16),
+        fc.constantFrom(undefined, 400),
+        fc.integer({ min: 3, max: 64 }),
+        (moves, feeds, lookahead, blockRate, window) => {
+          const machine = m({
+            ...(lookahead !== undefined ? { lookahead } : {}),
+            ...(blockRate !== undefined ? { blockRate } : {}),
+          });
+          const src = program(moves, feeds);
+          same(whole(src, machine), windowed(src, machine, window));
+        },
+      ),
+      { numRuns: 150 },
+    );
+  }, 60_000);
+
+  it('holds on a long run of short arcs at speed, with a slow machine to stop', () => {
+    const lines = ['G21 G91 G17', 'F6000'];
+    for (let i = 0; i < 1500; i++) lines.push(i % 2 ? 'G2 X0.2 Y0 I0.1 J0' : 'G1 X0.05 Y0.03');
+    lines.push('M2');
+    const src = lines.join('\n');
+    const slow = m({
+      axes: { X: { ...AXIS, acceleration: 20 }, Y: { ...AXIS, acceleration: 20 }, Z: AXIS },
+    });
+    // The slow machine needs about 250 mm to stop from full speed, the whole program:
+    // nothing can be committed early, and it's planned whole (exactness first).
+    for (const [machine, inParts] of [
+      [MACHINE, true],
+      [slow, false],
+      [m({ lookahead: 8, blockRate: 400 }), true],
+    ] as const) {
+      same(whole(src, machine), windowed(src, machine, 50));
+      if (inParts) expect(parts).toBeGreaterThan(3);
+      else expect(parts).toBe(0);
+    }
+  }, 60_000);
 });

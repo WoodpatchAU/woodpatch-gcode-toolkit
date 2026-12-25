@@ -354,16 +354,54 @@ export function estimateTime(
     }
   }
 
-  /** Plans the run of segments since the last flush, adding their time. */
-  const flush = (): void => {
-    if (segments.length === 0) return;
-    for (const [s, t] of planChain(segments, machine)) {
-      const seconds = t;
+  const add = (planned: readonly [Segment, number][]): void => {
+    for (const [s, seconds] of planned) {
       if (s.rapid) rapid += seconds;
       else cut += seconds;
       toolAdd(s.tool, seconds);
     }
+  };
+  /** The speed the planned moves left the machine at: the start of the unplanned ones. */
+  const carry = { v: 0 };
+  /** When to try planning part of the run next: after a try that can't, not until it doubles. */
+  let nextTry = PLANNING.window;
+  /** Plans the run of segments since the last flush, adding their time. */
+  const flush = (): void => {
+    if (segments.length === 0) return;
+    add(planChain(segments, machine, carry.v));
     segments = [];
+    carry.v = 0; // planned to rest
+    nextTry = PLANNING.window;
+  };
+  /**
+   * Plans the first part of a long run with no stop in it, so the segments kept stay
+   * bounded (a million short arcs, each up to 1,800 pieces, are otherwise all held).
+   * Exact: the plan of the window treats its end as a stop, which can only lower a
+   * junction's speed where the moves after that junction are too short to stop in from
+   * the fastest speed in the window. Only the junctions before that point are committed,
+   * at a block boundary (the block-rate floor is per block), and the speed at the last
+   * one carries into the rest.
+   */
+  const flushSome = (): void => {
+    nextTry = Math.max(PLANNING.window, 2 * segments.length);
+    let fastest = 0;
+    for (const sg of segments) if (sg.fixed === null) fastest = Math.max(fastest, sg.vmax);
+    const need = fastest * fastest;
+    if (!Number.isFinite(need)) return;
+    let room = 0; // 2 * accel * length after junction c, to the window's end
+    let c = segments.length;
+    while (c > 0 && room < need) {
+      c--;
+      const sg = segments[c] as Segment;
+      room += sg.fixed === null ? 2 * sg.accel * sg.length : 0;
+    }
+    if (room < need) return; // too short to stop in: keep collecting
+    while (c > 0 && (segments[c] as Segment).block === (segments[c - 1] as Segment).block) c--;
+    if (c === 0) return;
+    add(planChain(segments, machine, carry.v, c, carry));
+    segments = segments.slice(c);
+    nextTry = Math.max(PLANNING.window, 2 * segments.length);
+    PLANNING.parts++;
   };
   /**
    * A stop: the planner is at rest before the next move, so the moves so far are
@@ -430,6 +468,7 @@ export function estimateTime(
           if (seg.fixed !== null) seg.stopBefore = true;
           segments.push(seg);
         }
+        if (segments.length >= nextTry) flushSome();
         break;
       }
       case 'dwell':
@@ -592,6 +631,13 @@ function place(
 export const ARC_PIECE_DEGREES = 2;
 /** At most this many pieces per arc (a 10-turn helix); past it, the pieces grow. */
 const ARC_MAX_PIECES = 1800;
+
+/**
+ * Segments collected before a long run without a stop is planned in part. Internal,
+ * not exported by the package: a test sets it small to check that planning in windows
+ * gives the same time as planning whole.
+ */
+export const PLANNING = { window: 100_000, parts: 0 };
 
 /** The largest |sin| over [lo, hi]: 1 if the interval holds a peak, else an end's. */
 function maxAbsSin(lo: number, hi: number): number {
@@ -848,13 +894,22 @@ function arcSegments(
  * Plans a list of segments in program order: junction speeds, then the backward and
  * forward passes, then each segment's time. Returns each segment with its seconds.
  */
-function planChain(list: readonly Segment[], machine: EstimateMachine): [Segment, number][] {
+function planChain(
+  list: readonly Segment[],
+  machine: EstimateMachine,
+  /** The speed at the first junction: 0 at rest, or carried from a part planned before. */
+  v0 = 0,
+  /** How many segments to give times for; the rest are only look-ahead. */
+  commit = list.length,
+  /** Receives the speed at junction `commit`. */
+  carried?: { v: number },
+): [Segment, number][] {
   const n = list.length;
   const out: [Segment, number][] = [];
   // v[j]: the speed at junction j, before segment j (v[n] is the end, at rest).
   const v = new Float64Array(n + 1);
   const cap = new Float64Array(n + 1);
-  cap[0] = 0;
+  cap[0] = v0;
   cap[n] = 0;
   for (let j = 1; j < n; j++) {
     const prev = list[j - 1] as Segment;
@@ -919,7 +974,7 @@ function planChain(list: readonly Segment[], machine: EstimateMachine): [Segment
   const floor =
     machine.blockRate !== undefined && machine.blockRate > 0 ? 1 / machine.blockRate : 0;
   let blockTime = 0;
-  for (let j = 0; j < n; j++) {
+  for (let j = 0; j < commit; j++) {
     const s = list[j] as Segment;
     let t =
       s.fixed !== null
@@ -933,5 +988,6 @@ function planChain(list: readonly Segment[], machine: EstimateMachine): [Segment
     }
     out.push([s, t]);
   }
+  if (carried) carried.v = v[commit] as number;
   return out;
 }

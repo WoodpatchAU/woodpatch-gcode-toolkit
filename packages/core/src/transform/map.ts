@@ -111,6 +111,13 @@ export interface AffineMap {
 
 /** Why an op can't be applied, or null if it can. Every field is checked: an op with a
  *  missing or misspelt field is refused, never read as zero (review of toolkit #33). */
+/**
+ * The smallest chord tolerance, mm: 0.1 µm, far below any machine's resolution. Below
+ * it the written numbers would need more decimals than can be formatted (a tolerance
+ * near zero asked for more than 100 places, and threw).
+ */
+export const MIN_ARC_TOLERANCE = 0.0001;
+
 export function invalidOp(op: TransformOp): string | null {
   const o = op as unknown as Record<string, unknown>;
   const num = (v: unknown) => typeof v === 'number' && Number.isFinite(v);
@@ -185,8 +192,11 @@ export function invalidOp(op: TransformOp): string | null {
     case 'arcs': {
       const bad = only('tolerance', 'lines', 'radius', 'assume');
       if (bad) return bad;
-      if (o['tolerance'] !== undefined && !(num(o['tolerance']) && (o['tolerance'] as number) > 0))
-        return 'tolerance is a positive number of mm';
+      if (
+        o['tolerance'] !== undefined &&
+        !(num(o['tolerance']) && (o['tolerance'] as number) >= MIN_ARC_TOLERANCE)
+      )
+        return `tolerance is a number of mm, at least ${MIN_ARC_TOLERANCE}`;
       const badLines = lineRange(o['lines']);
       if (badLines) return badLines;
       if (!point(o['radius'], ['min', 'max'], false)) return 'radius is {min?, max?} in mm';
