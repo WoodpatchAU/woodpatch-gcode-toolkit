@@ -1036,3 +1036,202 @@ describe('units: M66 ranges, near-linear on any shape', () => {
       expect(u(src(s), 'inch', 'mm', MASSO_G3).ok, s).toBe(true);
   });
 });
+
+describe('units: where a G91 run of canned cycles began (deferred from the review of #37)', () => {
+  // A G91 cycle's R is measured from the level where its run of cycles began (LinuxCNC
+  // `cycle_il`), so its rounding takes the carry as it stood there, not where the line
+  // starts. Before this, a restated R inside a run was carried as if it began one.
+  const RANGE = 'M66 P1 L3 Q5000 S1';
+  const ends = (s: readonly Step[]) =>
+    s.filter((x) => x.kind === 'linear' || x.kind === 'arc').map((x) => x.to);
+  /** The largest distance between the original's and the result's move ends, in mm. */
+  const worst = (src: string, out: string, dialect: Dialect) => {
+    const a = ends(interpret(parse(src), { dialect }).steps);
+    const b = ends(interpret(parse(out), { dialect }).steps);
+    expect(b.length).toBe(a.length);
+    return Math.max(0, ...a.map((p, i) => Math.hypot(p.X - b[i]!.X, p.Y - b[i]!.Y, p.Z - b[i]!.Z)));
+  };
+  /** A seeded generator (mulberry32), so every run of the test sees the same programs. */
+  const rng = (seed: number) => {
+    let a = seed >>> 0;
+    return () => {
+      a = (a + 0x6d2b79f5) >>> 0;
+      let t = a;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  };
+  /** K runs of two cycles each, the second restating R, then back up. */
+  const restated = (seed: number, from: 'mm' | 'inch', retract: 'G98' | 'G99', k = 100) => {
+    const r = rng(seed);
+    const mm = from === 'mm';
+    const v = (lo: number, hi: number) => (lo + r() * (hi - lo)).toFixed(mm ? 3 : 4);
+    let src = `${mm ? 'G21' : 'G20'} G90 G17 G94\nG0 X0 Y0 Z${mm ? 40 : 1.6}\nG1 F${mm ? 100 : 4}\nG91 ${retract}\n`;
+    for (let i = 0; i < k; i++) {
+      const [r1, r2, z] = [v(0.01, 2), v(0.01, 2), v(0.1, 1.5)].map((x) =>
+        mm ? x : (Number(x) / 25.4).toFixed(4),
+      );
+      src += `G81 X0 Z-${z} R${r1}\nX0 R${r2}\nG80\nG1 Z-${retract === 'G99' ? r2 : '0'}\n`;
+    }
+    return `${src}G90\nM2\n`;
+  };
+
+  it('a restated R inside a run converts, both ways, within 2 µm (random R, K=100)', () => {
+    // On the code before this change, 61 of these 200 were refused by the final check
+    // and the worst accepted was 1.94 µm.
+    for (const from of ['mm', 'inch'] as const)
+      for (const retract of ['G99', 'G98'] as const)
+        for (let seed = 1; seed <= 10; seed++) {
+          const src = restated(seed, from, retract);
+          const r = u(src, from === 'mm' ? 'inch' : 'mm', from, LINUXCNC);
+          expect(r.ok, `${from} ${retract} seed ${seed}`).toBe(true);
+          expect(worst(src, r.text, LINUXCNC)).toBeLessThan(0.002);
+        }
+  });
+
+  // What ends a run, from the reference rather than memory. LinuxCNC 2.9.10:
+  // - interp_convert.cc, Interp::convert_motion: `if (!is_a_cycle(motion))
+  //   settings->cycle_il_flag = false;`, so only a line that reaches convert_motion
+  //   with another motion ends it;
+  // - interp_internal.cc, Interp::enhance_block: a line reaches convert_motion when it
+  //   has a motion code (G0-G3 need no axes; G80 none), or axis words under the modal
+  //   motion. G10/G28/G30/G52/G92 lines take the axes themselves (motion_to_be stays
+  //   -1), and a line with neither runs no motion at all.
+  const seriesAt = (src: string, line: number) => {
+    let open: boolean | undefined;
+    interpret(parse(src), {
+      dialect: LINUXCNC,
+      onBlock: ({ line: n, state }) => {
+        if (n === line) open = state.cycleSeriesOpen;
+      },
+    });
+    return open;
+  };
+  const between = (sep: string) =>
+    `G21 G90 G17 G94\nG0 X0 Y0 Z40\nG1 F100\nG91 G99\nG81 X0 Z-1.016 R0.537\n${sep}\nG81 X0 Z-1.016 R0.861\nG80\nG90\nM2\n`;
+
+  it('what ends a run: G80, G0, G1 with no axes, an arc (convert_motion, enhance_block)', () => {
+    for (const sep of ['G80', 'G0 X0', 'G1', 'G2 X0 Y0 I1 J0']) {
+      // Line 7 starts a new run, so its R is measured from line 7's own Z.
+      expect(seriesAt(between(sep), 7), sep).toBe(false);
+      const r = u(between(sep), 'inch', 'mm', LINUXCNC);
+      expect(r.ok, sep).toBe(true);
+      expect(worst(between(sep), r.text, LINUXCNC)).toBeLessThan(0.002);
+    }
+  });
+
+  it('what does not: a comment, a blank line, F or S alone, a dwell, G28, G92 (enhance_block)', () => {
+    for (const sep of ['(comment)', '', 'F200', 'S1000', 'G4 P0.5', 'G28 Z0', 'G92 Z0']) {
+      expect(seriesAt(between(sep), 7), JSON.stringify(sep)).toBe(true);
+      const r = u(between(sep), 'inch', 'mm', LINUXCNC);
+      expect(r.ok, JSON.stringify(sep)).toBe(true);
+      expect(worst(between(sep), r.text, LINUXCNC)).toBeLessThan(0.002);
+    }
+  });
+
+  it('a run opened under G90 and carried on under G91, and the other way round', () => {
+    for (const src of [
+      'G21 G90 G17 G94\nG0 X0 Y0 Z40\nG1 F100\nG99 G81 X0 Y0 Z37 R39.4637\nG91 X0 Z-1 R0.7371\nG80\nG90\nM2',
+      'G21 G90 G17 G94\nG0 X0 Y0 Z40\nG1 F100\nG91 G99 G81 X0 Z-1 R0.7371\nG90 X0 Y0 Z37 R39.4637\nG91 X0 Z-1 R0.5113\nG80\nG90\nM2',
+    ]) {
+      const r = u(src, 'inch', 'mm', LINUXCNC);
+      expect(r.ok, src).toBe(true);
+      expect(worst(src, r.text, LINUXCNC)).toBeLessThan(0.002);
+      const back = u(r.text, 'mm', 'inch', LINUXCNC);
+      expect(back.ok, r.text).toBe(true);
+    }
+  });
+
+  it('G98/G99 changing inside a run converts; a G91 cycle after a plane change is refused (not modelled)', () => {
+    const retract =
+      'G21 G90 G17 G94\nG0 X0 Y0 Z40\nG1 F100\nG91 G99 G81 X0 Z-1 R0.7371\nG98 X0 R0.5113\nG99 X0 R0.3071\nG80\nG90\nM2';
+    const r = u(retract, 'inch', 'mm', LINUXCNC);
+    expect(r.ok).toBe(true);
+    expect(worst(retract, r.text, LINUXCNC)).toBeLessThan(0.002);
+    // LinuxCNC runs G18/G19 cycles (interp_cycles.cc convert_cycle_zx/yz), measuring R
+    // along Y or X; the toolkit models XY only (ADR-0020), so the conversion can't be
+    // checked and is refused rather than carried along the wrong axis.
+    const plane =
+      'G21 G90 G17 G94\nG0 X0 Y0 Z40\nG1 F100\nG91 G99 G81 X0 Z-1 R0.7371\nG18\nX0 R0.5113\nG80\nG17 G90\nM2';
+    const p = u(plane, 'inch', 'mm', LINUXCNC);
+    expect(p.ok).toBe(false);
+    expect(codes(p)).toContain('TRANSFORM_UNSUPPORTED_CODE');
+  });
+
+  it('G20/G21 changing inside a run is converted from each line’s own units, or refused, never wrong', () => {
+    const src =
+      'G21 G90 G17 G94\nG0 X0 Y0 Z40\nG1 F100\nG91 G99 G81 X0 Z-1 R0.7371\nG20\nX0 R0.0201\nG21\nG80\nG90\nM2';
+    const r = u(src, 'inch', 'mm', LINUXCNC);
+    if (r.ok) expect(worst(src, r.text, LINUXCNC)).toBeLessThan(0.002);
+    else expect(codes(r)).toContain('TRANSFORM_CONTROL_FLOW');
+  });
+
+  it('a repeat count: R counts once, X and Y each time (L steps in LinuxCNC, K does not in Masso)', () => {
+    // LinuxCNC L3 under G91: X steps three times, so an inexact X is refused (it would
+    // add up); R is measured from the run's start each time, so it counts once.
+    const exactX =
+      'G21 G90 G17 G94\nG0 X0 Y0 Z40\nG1 F100\nG91 G99 G81 X25.4 Z-1 R0.7371 L3\nX25.4 R0.5113 L2\nG80\nG90\nM2';
+    const r = u(exactX, 'inch', 'mm', LINUXCNC);
+    expect(r.ok).toBe(true);
+    expect(worst(exactX, r.text, LINUXCNC)).toBeLessThan(0.002);
+    const inexactX = exactX.replace('X25.4 Z', 'X1.0007 Z');
+    const bad = u(inexactX, 'inch', 'mm', LINUXCNC);
+    expect(bad.ok).toBe(false);
+    expect(codes(bad)).toContain('TRANSFORM_UNITS_DRIFT');
+    // Masso's K repeats in place: R once, as without it.
+    const masso = exactX.replace(/ L3/, ' K3').replace(/ L2/, ' K2');
+    const m = u(masso, 'inch', 'mm', MASSO_G3);
+    expect(m.ok).toBe(true);
+    expect(worst(masso, m.text, MASSO_G3)).toBeLessThan(0.002);
+  });
+
+  it('the M66 gate, narrowed: a motion code before any run, and G80 where every cycle is G90, convert', () => {
+    // g07: a G0 in a range before any cycle; g06: G80 in a range where the cycles are
+    // G90, with an unrelated G91 G0 elsewhere. Both were refused by the file-wide gate.
+    for (const src of [
+      `G21 G90 G17 G94\nG0 X0 Y0 Z40\n${RANGE}\nG0 X1\nG1 F100\nG91 G99 G81 X0 Z-1 R0.7371\nG80\nG90\nM30`,
+      `G21 G90 G17 G94\nG0 X0 Y0 Z40\nG99 G81 X0 Y0 Z37 R39.4637\n${RANGE}\nG80\nG91 G0 X1\nG90\nM30`,
+    ]) {
+      const r = u(src, 'inch', 'mm', MASSO_G3);
+      expect(r.ok, src).toBe(true);
+    }
+    // An arc's R in a range, with a G91 run that's closed before it: not a cycle's R.
+    const arc = `G21 G90 G17 G94\nG0 X0 Y0 Z40\nG1 F100\nG91 G99 G81 X0 Z-1 R0.7371\nG80\nG90\n${RANGE}\nG2 X2 Y0 R1\nG1 X0\nM30`;
+    expect(u(arc, 'inch', 'mm', MASSO_G3).ok).toBe(true);
+  });
+
+  it('the M66 gate still refuses where it matters: a range that begins inside a run and ends outside it', () => {
+    const src = `G21 G90 G17 G94\nG0 X0 Y0 Z40\nG1 F100\nG91 G99\nG81 X0 Z-1 R0.7371\n${RANGE.replace('S1', 'S2')}\nX0 R0.5113\nG80\nG81 X0 Z-1 R0.3071\nG80\nG90\nM30`;
+    const r = u(src, 'inch', 'mm', MASSO_G3);
+    expect(r.ok).toBe(false);
+    expect(r.diagnostics[0]).toMatchObject({ code: 'TRANSFORM_CONTROL_FLOW' });
+  });
+
+  it('a block-deletable cycle line in a G91 run (LinuxCNC, a switch) makes a later R refuse when its start is unsure', () => {
+    const src =
+      'G21 G90 G17 G94\nG0 X0 Y0 Z40\nG1 F100\nG91 G99\n/G81 X0 Z-1 R0.7371\nG81 X0 Z-1 R0.5113\nG80\nG90\nM2';
+    const r = u(src, 'inch', 'mm', LINUXCNC);
+    expect(r.ok).toBe(false);
+    expect(codes(r)).toContain('TRANSFORM_CONTROL_FLOW');
+  });
+
+  it('where the run disagrees with the text (a subroutine ends the run), the line is refused', () => {
+    const src =
+      // R values that convert exactly, so no drift refusal comes first: the run decides.
+      'G21 G90 G17 G94\no100 sub\nG80\no100 endsub\nG0 X0 Y0 Z40\nG1 F100\nG91 G99\nG81 X0 Z-1.27 R0.254\no100 call\nG81 X0 Z-1.27 R0.508\nG80\nG90\nM2';
+    const r = u(src, 'inch', 'mm', LINUXCNC);
+    expect(r.ok).toBe(false);
+    expect(r.diagnostics.some((d) => d.message.includes('new run of canned cycles'))).toBe(true);
+  });
+
+  it('a G91 cycle that reuses an R given under G90 is refused', () => {
+    const src =
+      'G21 G90 G17 G94\nG0 X0 Y0 Z40\nG1 F100\nG99 G81 X0 Y0 Z37 R39.4637\nG91 X0 Z-1\nG80\nG90\nM2';
+    const r = u(src, 'inch', 'mm', LINUXCNC);
+    expect(r.ok).toBe(false);
+    expect(
+      r.diagnostics.some((d) => d.message.includes('reuses an R that was given under G90')),
+    ).toBe(true);
+  });
+});

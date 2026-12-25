@@ -322,6 +322,15 @@ export interface ModalState {
   readonly cutterCompensation: 'off' | 'left' | 'right';
   readonly toolLengthOffset: boolean;
   readonly retract: 'initial' | 'r-plane';
+  /**
+   * Whether a run of canned cycles is open: the level where it began (LinuxCNC
+   * `cycle_il`) is set, and a G91 cycle's R is measured from it. A cycle line opens one;
+   * only a line that runs a motion other than a cycle (G0-G3, G80, G38.x…) ends it.
+   * A comment, a dwell, a line with only F or S, and G10/G28/G30/G52/G92 don't
+   * (LinuxCNC 2.9 `convert_motion`, ADR-0020). Through `onBlock` it is the state as a
+   * line STARTS: true there means the line continues a run that began earlier.
+   */
+  readonly cycleSeriesOpen: boolean;
   readonly pathControl: 'G61' | 'G61.1' | 'G64';
   readonly position: Position;
   /** Feed rate in mm/min, (inverse time: per minute; per rev: mm/rev), or null if never set. */
