@@ -253,6 +253,14 @@ describe('the safety check refuses', () => {
       `${head}G54\nG0 X20 Y10\n${tail}`,
       /G54, G40 and G80 belong together on the opening line only/,
     ],
+    [
+      // The whole opening line again, further down: each word on it is allowed, so only
+      // "said once" catches it.
+      'the opening line G54 G40 G80 a second time',
+      xy,
+      `${head}G0 X20 Y10\nG54 G40 G80\nG0 X10 Y10\n${tail}`,
+      /the opening line G54 G40 G80 a second time/,
+    ],
   ];
   for (const [name, p, gcode, re] of cases) {
     it(name, () => {

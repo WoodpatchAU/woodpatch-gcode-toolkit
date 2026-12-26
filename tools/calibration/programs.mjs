@@ -420,7 +420,12 @@ export function checkProgram(s, p, gcode) {
     const plain = words.map((w) => `${w.letter}${num(w.value.value)}`).join(' ');
     if ((has('G', 40) || has('G', 80) || has('G', 54)) && plain !== OPENING[1])
       problems.push(`${at}: G54, G40 and G80 belong together on the opening line only`);
-    if (plain === OPENING[1]) opened = true;
+    // Said once: a second opening line passes the word-by-word rule above, so it needs
+    // its own. Nothing these programs write selects G54 twice.
+    if (plain === OPENING[1]) {
+      if (opened) problems.push(`${at}: the opening line G54 G40 G80 a second time`);
+      opened = true;
+    }
     const moves = [0, 1, 2, 3].some((g) => has('G', g)) || 'XYZIJ'.split('').some((l) => has(l));
     if (moves && !opened) problems.push(`${at}: a move before G54 is selected`);
     if (has('Z') && !has('G', 53)) problems.push(`${at}: a Z word outside a G53 line`);
