@@ -45,7 +45,9 @@ const words = (tokens: readonly Token[]) =>
   );
 const codes = (p: Program) => p.diagnostics.map((d) => d.code);
 
-describe('round trip: write(parse(x)) === x', () => {
+// The corpus and the property test take seconds, and more on a loaded machine: room for
+// that, rather than the default 5 s.
+describe('round trip: write(parse(x)) === x', { timeout: 30_000 }, () => {
   it.each(corpus.map((c) => [c.name, c.text] as const))('%s', (_name, text) => {
     const program = parse(text);
     expect(write(program)).toBe(text);

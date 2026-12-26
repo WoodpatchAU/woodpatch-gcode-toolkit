@@ -1,8 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Promotional Notions Pty Ltd trading as Woodpatch House & Garden
 // SPDX-License-Identifier: MIT
 import fc from 'fast-check';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { parse, tokenizeLine, write } from '../index.js';
+
+// The corpus and property tests here take a few seconds, and more on a loaded machine:
+// room for that, rather than the default 5 s.
+vi.setConfig({ testTimeout: 30_000 });
 
 // Tokenizer hardening for public input (plan §4.8): it never throws, and it runs in time
 // linear in the line's length, whatever the line.

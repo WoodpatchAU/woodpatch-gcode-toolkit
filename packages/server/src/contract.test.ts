@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { parse } from '@woodpatch/gcode-core';
 import { contentHash, parseStrictJson } from '@woodpatch/gcode-db';
 import fc from 'fast-check';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   ERRORS,
   MAX_GCODE_BYTES,
@@ -16,6 +16,9 @@ import {
   parseRequest,
   type ErrorCode,
 } from './contract.js';
+
+// The cap tests build and parse inputs of up to 25 MB: seconds on a loaded machine.
+vi.setConfig({ testTimeout: 30_000 });
 
 const RECORD = readFileSync(
   new URL('../../db-schema/examples/example-router.json', import.meta.url),

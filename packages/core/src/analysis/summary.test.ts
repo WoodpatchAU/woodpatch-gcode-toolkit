@@ -1,8 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Promotional Notions Pty Ltd trading as Woodpatch House & Garden
 // SPDX-License-Identifier: MIT
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { interpret, MASSO_G3, parse, pathBounds, programChecks, summarise } from '../index.js';
+
+// The corpus and property tests here take a few seconds, and more on a loaded machine:
+// room for that, rather than the default 5 s.
+vi.setConfig({ testTimeout: 30_000 });
 
 // The program summary: each figure checked against a program worked by hand,
 // then invariants over the whole corpus.
