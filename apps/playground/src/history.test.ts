@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 import { describe, expect, it } from 'vitest';
 import { transformText, type TransformOp } from '@woodpatch/gcode-core';
-import { describeOp, parseRecipe, recipeJson, TransformHistory } from './history.js';
+import { describeOp, parseRecipe, recipeJson, TransformHistory, unitsNote } from './history.js';
 
 const MOVE: TransformOp = { op: 'translate', x: 10 };
 const TURN: TransformOp = { op: 'rotate', degrees: 90 };
@@ -110,5 +110,17 @@ describe('recipes', () => {
     expect(describeOp({ op: 'scale', x: 2, y: 3, z: 0.5 })).toBe(
       'Scale X × 2, Y × 3, Z × 0.5 about (0, 0, 0)',
     );
+  });
+});
+
+describe('unitsNote: the units warning beside the result', () => {
+  it('is empty without the warning, and the message with it', () => {
+    expect(unitsNote([])).toBe('');
+    const r = transformText('G90\nG0 X1 Y1\nM2\n', [{ op: 'translate', x: 1 }]);
+    const note = unitsNote(r.diagnostics);
+    expect(note).toContain('assumed to be millimetres');
+    expect(note).toContain('G20');
+    const said = transformText('G21 G90\nG0 X1 Y1\nM2\n', [{ op: 'translate', x: 1 }]);
+    expect(unitsNote(said.diagnostics)).toBe('');
   });
 });

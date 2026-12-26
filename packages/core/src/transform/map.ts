@@ -14,12 +14,24 @@ export type TransformOp =
       readonly x?: number;
       readonly y?: number;
       readonly z?: number;
+      /**
+       * The units of a program that states none before it moves (as for 'units').
+       * Default mm. Only a length in the op (a translation, a point other than the
+       * origin) depends on it, and then a warning says it was assumed.
+       */
+      readonly assume?: 'mm' | 'inch';
     }
   | {
       readonly op: 'rotate';
       readonly degrees: number;
       /** The point rotated about (mm). Default: the origin. */
       readonly about?: { readonly x: number; readonly y: number };
+      /**
+       * The units of a program that states none before it moves (as for 'units').
+       * Default mm. Only a length in the op (a translation, a point other than the
+       * origin) depends on it, and then a warning says it was assumed.
+       */
+      readonly assume?: 'mm' | 'inch';
     }
   | {
       readonly op: 'mirror';
@@ -27,6 +39,12 @@ export type TransformOp =
       readonly axis: 'x' | 'y';
       /** The line mirrored in: X = about (axis 'x') or Y = about (axis 'y'), mm. */
       readonly about?: number;
+      /**
+       * The units of a program that states none before it moves (as for 'units').
+       * Default mm. Only a length in the op (a translation, a point other than the
+       * origin) depends on it, and then a warning says it was assumed.
+       */
+      readonly assume?: 'mm' | 'inch';
     }
   | {
       readonly op: 'scale';
@@ -36,6 +54,12 @@ export type TransformOp =
       readonly z?: number;
       /** The point scaled about (mm). Default: the origin. */
       readonly about?: { readonly x?: number; readonly y?: number; readonly z?: number };
+      /**
+       * The units of a program that states none before it moves (as for 'units').
+       * Default mm. Only a length in the op (a translation, a point other than the
+       * origin) depends on it, and then a warning says it was assumed.
+       */
+      readonly assume?: 'mm' | 'inch';
     }
   | {
       /**
@@ -133,17 +157,20 @@ export function invalidOp(op: TransformOp): string | null {
     if (Object.keys(p).some((k) => !keys.includes(k))) return false;
     return keys.every((k) => (required ? num(p[k]) : optional(p[k])));
   };
+  const units = (v: unknown) => v === undefined || v === 'mm' || v === 'inch';
+  if (['translate', 'rotate', 'mirror', 'scale'].includes(o['op'] as string) && !units(o['assume']))
+    return "assume is 'mm' or 'inch'";
   switch (o['op']) {
     case 'translate':
       return (
-        only('x', 'y', 'z') ??
+        only('x', 'y', 'z', 'assume') ??
         (optional(o['x']) && optional(o['y']) && optional(o['z'])
           ? null
           : 'a translation must be finite numbers x, y, z')
       );
     case 'rotate':
       return (
-        only('degrees', 'about') ??
+        only('degrees', 'about', 'assume') ??
         (!num(o['degrees'])
           ? 'a rotation needs a finite number of degrees'
           : !point(o['about'], ['x', 'y'], true)
@@ -152,7 +179,7 @@ export function invalidOp(op: TransformOp): string | null {
       );
     case 'mirror':
       return (
-        only('axis', 'about') ??
+        only('axis', 'about', 'assume') ??
         (o['axis'] !== 'x' && o['axis'] !== 'y'
           ? "a mirror's axis is 'x' or 'y'"
           : !optional(o['about'])
@@ -160,7 +187,7 @@ export function invalidOp(op: TransformOp): string | null {
             : null)
       );
     case 'scale': {
-      const bad = only('x', 'y', 'z', 'about');
+      const bad = only('x', 'y', 'z', 'about', 'assume');
       if (bad) return bad;
       if (!num(o['x']) || !optional(o['y']) || !optional(o['z']))
         return 'a scale needs a finite x factor (y and z optional)';

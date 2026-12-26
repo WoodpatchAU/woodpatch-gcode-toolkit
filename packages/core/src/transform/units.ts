@@ -886,7 +886,7 @@ export function convertUnits(
     notes.push({
       severity: 'warning',
       code: 'TRANSFORM_UNITS_ASSUMED',
-      message: `The program moved before it stated its units: it was read as ${assume === 'inch' ? 'inches' : 'millimetres'} (your units preference). Check the original was meant that way`,
+      message: `The program moves before it says G20 or G21, so its units were assumed to be ${assume === 'inch' ? 'inches' : 'millimetres'} and converted from them. If the original is in ${assume === 'inch' ? 'millimetres' : 'inches'}, put ${assume === 'inch' ? 'G21' : 'G20'} at its top and convert it again`,
       line: first?.lineNo ?? 0,
     });
   const from = [...seen].filter((u) => u !== to);

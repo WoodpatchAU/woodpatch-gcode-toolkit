@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 import { invalidOp, type Diagnostic, type TransformOp } from '@woodpatch/gcode-core';
 import { ProgramLoader, type LoadedProgram } from '@woodpatch/gcode-viewer';
-import { describeOp, parseRecipe, recipeJson, TransformHistory } from './history.js';
+import { describeOp, parseRecipe, recipeJson, TransformHistory, unitsNote } from './history.js';
 import type {
   TransformRequest,
   TransformResponse,
@@ -169,7 +169,9 @@ export function installTransformPanel(host: PanelHost, makeWorker: () => Worker)
     }
     history.push(before, op, r.text);
     host.setText(r.text);
-    say(`${describeOp(op)}: ${r.changedLines.toLocaleString()} lines changed`);
+    say(
+      `${describeOp(op)}: ${r.changedLines.toLocaleString()} lines changed${unitsNote(r.diagnostics)}`,
+    );
     refresh();
     return true;
   }
@@ -279,7 +281,9 @@ export function installTransformPanel(host: PanelHost, makeWorker: () => Worker)
       parsed.dialect !== null && parsed.dialect !== host.dialect()
         ? ` (it was saved for ${parsed.dialect})`
         : '';
-    say(`${f.name}: ${n} step${n === 1 ? '' : 's'} applied${other}`);
+    say(
+      `${f.name}: ${n} step${n === 1 ? '' : 's'} applied${other}${unitsNote(steps.flatMap((s) => s.diagnostics ?? []))}`,
+    );
   }
 
   // ── Display ──

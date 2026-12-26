@@ -255,3 +255,43 @@ describe('spindle override on a range of lines: S is modal', () => {
     expect(r.diagnostics[0]?.message).toContain('is an M66, whose S counts lines');
   });
 });
+
+describe('a feed override on a range of lines, and lines a Masso M66 may skip', () => {
+  const SKIP = 'G21 G90\nG1 X1 F100\nM66 P0 L3 Q5 S1\nG1 X2 F200\nG1 X3\nG1 X4\nM2\n';
+  const feed = (src: string, op: TransformOp) => o(src, op, MASSO_G3);
+
+  it('refuses a range when a skipped line sets the feed: the F after it depends on the input', () => {
+    const r = feed(SKIP, { op: 'feed', percent: 50, lines: { from: 5, to: 5 } });
+    expect(r.ok).toBe(false);
+    expect(r.text).toBe(SKIP);
+    const e = r.diagnostics.find((d) => d.severity === 'error');
+    expect(e?.line).toBe(4);
+    expect(e?.message).toContain('M66 at line 3 skips this line');
+  });
+
+  it('refuses plunges or cuts only, for the same reason', () => {
+    expect(feed(SKIP, { op: 'feed', percent: 50, only: 'cut' }).ok).toBe(false);
+  });
+
+  it('refuses after an M66 whose S is no count of lines', () => {
+    const r = feed(SKIP.replace('S1', 'S1.5'), {
+      op: 'feed',
+      percent: 50,
+      lines: { from: 5, to: 6 },
+    });
+    expect(r.ok).toBe(false);
+  });
+
+  it('a plain override of every feed still works: each F is scaled wherever it runs', () => {
+    const r = feed(SKIP, { op: 'feed', percent: 50 });
+    expect(r.ok).toBe(true);
+    expect(r.text).toBe(SKIP.replace('F100', 'F50').replace('F200', 'F100'));
+  });
+
+  it('a skip range with no feed in it is fine', () => {
+    const src = 'G21 G90\nG1 X1 F100\nM66 P0 L3 Q5 S1\nM8\nG1 X3\nM2\n';
+    const r = feed(src, { op: 'feed', percent: 50, lines: { from: 5, to: 5 } });
+    expect(r.ok).toBe(true);
+    expect(r.text).toBe(src.replace('G1 X3', 'G1 X3 F50').concat(''));
+  });
+});

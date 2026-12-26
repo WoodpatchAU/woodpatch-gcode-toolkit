@@ -634,3 +634,60 @@ describe('a work offset or tool length change part-way', () => {
     expect(t('G21 G90\nG55\nG0 X10 Y20\nG0 X5\nM2\n', [{ op: 'mirror', axis: 'x' }]).ok).toBe(true);
   });
 });
+
+describe('a program that never states its units', () => {
+  const NONE = 'G90\nG0 X1 Y1\nG1 X2 F10\nM2\n';
+  const warned = (r: { diagnostics: readonly { code: string }[] }) =>
+    codes(r).includes('TRANSFORM_UNITS_ASSUMED');
+
+  it('a translation is written in the assumed units, millimetres by default, and says so', () => {
+    const mm = t(NONE, [{ op: 'translate', x: 25.4 }]);
+    expect(mm.ok).toBe(true);
+    expect(mm.text).toBe('G90\nG0 X26.400 Y1\nG1 X27.400 F10\nM2\n');
+    expect(warned(mm)).toBe(true);
+    const inch = t(NONE, [{ op: 'translate', x: 25.4, assume: 'inch' }]);
+    expect(inch.ok).toBe(true);
+    expect(inch.text).toBe('G90\nG0 X2 Y1\nG1 X3 F10\nM2\n');
+    expect(warned(inch)).toBe(true);
+    // The warning says what was assumed and what to do if that's wrong.
+    const say = (r: typeof mm) =>
+      r.diagnostics.find((d) => d.code === 'TRANSFORM_UNITS_ASSUMED')?.message ?? '';
+    expect(say(mm)).toContain('assumed to be millimetres');
+    expect(say(mm)).toContain('put G20 at its top and transform it again');
+    expect(say(inch)).toContain('assumed to be inches');
+    expect(say(inch)).toContain('put G21 at its top');
+  });
+
+  it('a rotation, mirror or scale about the origin needs no units, and no warning', () => {
+    for (const op of [
+      { op: 'rotate', degrees: 90 },
+      { op: 'mirror', axis: 'x' },
+      { op: 'scale', x: 2 },
+    ] as GeometricOp[]) {
+      const r = t(NONE, [op]);
+      expect(r.ok, op.op).toBe(true);
+      expect(warned(r), op.op).toBe(false);
+    }
+  });
+
+  it('a point other than the origin is a length: assumed, and said', () => {
+    const r = t(NONE, [{ op: 'rotate', degrees: 90, about: { x: 10, y: 0 } }]);
+    expect(r.ok).toBe(true);
+    expect(warned(r)).toBe(true);
+  });
+
+  it('a program that states its units first: no warning, and assume changes nothing', () => {
+    const src = 'G20 G90\nG0 X1 Y1\nM2\n';
+    const a = t(src, [{ op: 'translate', x: 25.4 }]);
+    const b = t(src, [{ op: 'translate', x: 25.4, assume: 'mm' }]);
+    expect(a.text).toBe('G20 G90\nG0 X2 Y1\nM2\n');
+    expect(b.text).toBe(a.text);
+    expect(warned(a)).toBe(false);
+  });
+
+  it('refuses an assume that is not mm or inch', () => {
+    const r = t(NONE, [{ op: 'translate', x: 1, assume: 'cm' } as unknown as TransformOp]);
+    expect(r.ok).toBe(false);
+    expect(codes(r)).toContain('TRANSFORM_BAD_OP');
+  });
+});

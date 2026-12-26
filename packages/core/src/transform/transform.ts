@@ -156,7 +156,9 @@ function applyOne(program: Program, op: GeometricOp, dialect: Dialect) {
   let absolute = true; // G90 / G91
   let arcAbsolute = false; // G90.1 / G91.1
   let plane: Plane = 'XY';
-  let inch = false; // G20 / G21
+  // G20 / G21. Before the program states them: the op's `assume`, the user's preference.
+  const assume = op.assume ?? 'mm';
+  let inch = assume === 'inch';
   let motion: number | null = null;
   /** Whether the G2/G3 word now in force was flipped (null: none seen yet). */
   let arcWordFlipped: boolean | null = null;
@@ -885,10 +887,28 @@ function applyOne(program: Program, op: GeometricOp, dialect: Dialect) {
   const result = { ...program, lines, diagnostics: lines.flatMap((l) => l.diagnostics) };
   // The belt: run both programs and check every move of the result
   // against the original's, mapped. Whatever the walk above missed shows here.
-  const check = checkMapped(program, result, m, dialect, skips, leftAsWritten);
+  const check = checkMapped(program, result, m, dialect, skips, leftAsWritten, assume);
   if (check.errors.length)
     return { ok: false as const, program, diagnostics: [...check.errors, ...diagnostics] };
-  return { ok: true as const, program: result, diagnostics: [...diagnostics, ...check.warnings] };
+  // A length in the op (a translation, a point other than the origin) is written in the
+  // program's units: where the program moved before stating them, they were assumed.
+  const lengths = m.tx !== 0 || m.ty !== 0 || m.tz !== 0;
+  const assumed: Diagnostic[] =
+    check.unitsAssumed && lengths
+      ? [
+          {
+            severity: 'warning',
+            code: 'TRANSFORM_UNITS_ASSUMED',
+            message: `The program moves before it says G20 or G21, so its units were assumed to be ${assume === 'inch' ? 'inches' : 'millimetres'}, and the ${op.op === 'translate' ? 'move' : 'point'} was written in them. If the original is in ${assume === 'inch' ? 'millimetres' : 'inches'}, put ${assume === 'inch' ? 'G21' : 'G20'} at its top and transform it again`,
+            line: 0,
+          },
+        ]
+      : [];
+  return {
+    ok: true as const,
+    program: result,
+    diagnostics: [...diagnostics, ...check.warnings, ...assumed],
+  };
 }
 
 /** Drops exact duplicate edits (a word touched twice by overlapping roles). */

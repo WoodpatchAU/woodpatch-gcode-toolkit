@@ -5,7 +5,15 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { editLine, parse, replaceLine, write, type Program, type Token } from '../index.js';
+import {
+  editLine,
+  lineChecksum,
+  parse,
+  replaceLine,
+  write,
+  type Program,
+  type Token,
+} from '../index.js';
 
 const FIXTURES = fileURLToPath(new URL('../../../../fixtures/', import.meta.url));
 const corpus = ['synthetic', 'upstream'].flatMap((dir) =>
@@ -321,5 +329,45 @@ describe('signed values (LinuxCNC read_real_value)', () => {
   it('still reads a sign before digits as a number, and a lone sign as no value', () => {
     expect(values('X-1.5 Y+ 2')).toEqual(['X:number:-1.5', 'Y:number:+ 2']);
     expect(parse('X-Y1').diagnostics.map((d) => d.code)).toContain('SYNTAX_MISSING_VALUE');
+  });
+});
+
+describe('line checksums on an edited line', () => {
+  const withSum = (body: string) => `${body}*${lineChecksum(body)}`;
+  const edit = (text: string, from: string, to: string) => {
+    const line = parse(text).lines[0] as Program['lines'][number];
+    const start = text.indexOf(from);
+    return editLine(line, [{ span: { start, end: start + from.length }, text: to }]).text;
+  };
+
+  it('is the exclusive-or of the bytes before the "*"', () => {
+    // A worked RepRap example: "N3 T0" has checksum 57.
+    expect(lineChecksum('N3 T0')).toBe(57);
+    expect(lineChecksum('')).toBe(0);
+  });
+
+  it('counts the UTF-8 bytes of a character outside ASCII, as a controller receives them', () => {
+    for (const text of ['G1 X1 (é)', 'G1 (°) X2', '(€ 😀)']) {
+      let want = 0;
+      for (const b of Buffer.from(text, 'utf8')) want ^= b;
+      expect(lineChecksum(text), text).toBe(want);
+    }
+  });
+
+  it('a right checksum is recomputed after an edit', () => {
+    const text = withSum('N2 G0 X1 Y1');
+    const out = edit(text, 'X1', 'X11');
+    expect(out).toBe(withSum('N2 G0 X11 Y1'));
+    expect(out).not.toBe(`N2 G0 X11 Y1*${text.split('*')[1]}`);
+  });
+
+  it('a wrong checksum is left as it was: the controller rejects the line either way', () => {
+    expect(edit('N2 G0 X1 Y1*55', 'X1', 'X11')).toBe('N2 G0 X11 Y1*55');
+  });
+
+  it('text after the checksum is kept, and a line without one is unchanged in kind', () => {
+    const text = `${withSum('N4 G1 X5')} (end)`;
+    expect(edit(text, 'X5', 'X6')).toBe(`${withSum('N4 G1 X6')} (end)`);
+    expect(edit('G1 X5', 'X5', 'X6')).toBe('G1 X6');
   });
 });
