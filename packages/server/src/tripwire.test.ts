@@ -5,7 +5,10 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+// Each case runs the tripwire script in a shell: slow on a loaded machine.
+vi.setConfig({ testTimeout: 30_000 });
 
 // The tripwire (deploy/tripwire.sh) against fixture /etc trees. The metadata it reads
 // (owners, modes, ACLs, NSS, real paths, the socket unit's listeners) comes from small

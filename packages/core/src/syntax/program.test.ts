@@ -4,8 +4,12 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import fc from 'fast-check';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { editLine, parse, replaceLine, write, type Program, type Token } from '../index.js';
+
+// The corpus and property tests here take a few seconds, and more on a loaded machine:
+// room for that, rather than the default 5 s.
+vi.setConfig({ testTimeout: 30_000 });
 
 const FIXTURES = fileURLToPath(new URL('../../../../fixtures/', import.meta.url));
 const corpus = ['synthetic', 'upstream'].flatMap((dir) =>

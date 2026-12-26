@@ -3,6 +3,11 @@
 import { mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+// On a loaded machine the editor's chunk can take seconds to load: wait as long as that,
+// not vi.waitFor's default of one second, and give each test room for it.
+const LOAD = { timeout: 15_000 } as const;
+vi.setConfig({ testTimeout: 30_000 });
+
 // Parcel 3e (ADR-0030): when a lazily loaded package fails to load (a chunk error, a
 // CSP block), each component reports it through `onerror` instead of an unhandled
 // rejection and a silently blank box. Here every lazy import fails.
@@ -38,17 +43,17 @@ const mounted = async (name: 'GcodeViewer' | 'GcodeEditor' | 'GcodeWorkbench') =
 describe('a lazy import that fails reaches onerror', () => {
   it('GcodeViewer', async () => {
     const errors = await mounted('GcodeViewer');
-    await vi.waitFor(() => expect(errors.join()).toContain('viewer chunk failed'));
+    await vi.waitFor(() => expect(errors.join()).toContain('viewer chunk failed'), LOAD);
   });
   it('GcodeEditor', async () => {
     const errors = await mounted('GcodeEditor');
-    await vi.waitFor(() => expect(errors.join()).toContain('editor chunk failed'));
+    await vi.waitFor(() => expect(errors.join()).toContain('editor chunk failed'), LOAD);
   });
   it('GcodeWorkbench (its own import and its children)', async () => {
     const errors = await mounted('GcodeWorkbench');
     await vi.waitFor(() => {
       expect(errors.join()).toContain('viewer chunk failed');
       expect(errors.join()).toContain('editor chunk failed');
-    });
+    }, LOAD);
   });
 });

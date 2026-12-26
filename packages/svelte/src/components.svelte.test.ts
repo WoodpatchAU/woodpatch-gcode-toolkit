@@ -4,6 +4,11 @@ import type { LoadedProgram, PickEvent, StockItem } from '@woodpatch/gcode-viewe
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+// On a loaded machine the editor's chunk can take seconds to load: wait as long as that,
+// not vi.waitFor's default of one second, and give each test room for it.
+const LOAD = { timeout: 15_000 } as const;
+vi.setConfig({ testTimeout: 30_000 });
+
 // Parcel 3e (ADR-0030): the components' behaviour in jsdom. jsdom has no WebGL or
 // Canvas 2D, so the viewer package is replaced with recording fakes. CodeMirror is
 // real. The fakes also count how often the viewer package is imported, which proves
@@ -250,7 +255,7 @@ describe('GcodeEditor', () => {
     const { GcodeEditor } = await import('./index.js');
     const props = $state({ value: 'G0 X1' });
     const ed = (app = mount(GcodeEditor, { target, props })) as unknown as Editor;
-    await vi.waitFor(() => expect(content()).toContain('G0 X1'));
+    await vi.waitFor(() => expect(content()).toContain('G0 X1'), LOAD);
 
     props.value = 'G1 Y2 F100';
     flushSync();
@@ -268,7 +273,7 @@ describe('GcodeEditor', () => {
         target,
         props: { value: 'G0', extensions: extensions as never },
       })) as unknown as Editor;
-      await vi.waitFor(() => expect(content()).toContain('G0'));
+      await vi.waitFor(() => expect(content()).toContain('G0'), LOAD);
       return { ed, v: await view() };
     };
 
@@ -341,7 +346,7 @@ describe('GcodeEditor', () => {
     const changes: unknown[] = [];
     const props = $state({ value: 'G0', onchange: (c: unknown) => changes.push(c) });
     app = mount(GcodeEditor, { target, props });
-    await vi.waitFor(() => expect(content()).toContain('G0'));
+    await vi.waitFor(() => expect(content()).toContain('G0'), LOAD);
     type(await view(), ' X');
     props.value = 'M30';
     flushSync();
@@ -356,7 +361,7 @@ describe('GcodeEditor', () => {
     const { GcodeEditor } = await import('./index.js');
     const props = $state({ value: 'G0' });
     const ed = (app = mount(GcodeEditor, { target, props })) as unknown as Editor;
-    await vi.waitFor(() => expect(content()).toContain('G0'));
+    await vi.waitFor(() => expect(content()).toContain('G0'), LOAD);
     type(await view(), ' X9');
     props.value = 'G0'; // the same string: nothing changed, so nothing happens
     flushSync();
@@ -374,12 +379,12 @@ describe('GcodeEditor', () => {
       ontoolarge: (n: number) => refused.push(n),
     });
     const ed = (app = mount(GcodeEditor, { target, props })) as unknown as Editor;
-    await vi.waitFor(() => expect(content()).toContain('G0'));
+    await vi.waitFor(() => expect(content()).toContain('G0'), LOAD);
     const v = await view();
     v.dispatch({ changes: { from: 2, insert: ' X123456789' } });
     flushSync();
     expect(ed.getText()).toBe('G0');
-    await vi.waitFor(() => expect(refused).toEqual([13]));
+    await vi.waitFor(() => expect(refused).toEqual([13]), LOAD);
   });
 
   it('refuses an oversized value or setText from the host, keeping its text', async () => {
@@ -393,7 +398,7 @@ describe('GcodeEditor', () => {
       ontoolarge: (n: number) => refused.push(n),
     });
     const ed = (app = mount(GcodeEditor, { target, props })) as unknown as Editor;
-    await vi.waitFor(() => expect(content()).toContain('G0'));
+    await vi.waitFor(() => expect(content()).toContain('G0'), LOAD);
     props.value = 'G1 X123456789';
     flushSync();
     expect(ed.getText()).toBe('G0');
@@ -417,7 +422,7 @@ describe('GcodeEditor', () => {
       ontoolarge: (n: number) => refused.push(n),
     });
     const ed = (app = mount(GcodeEditor, { target, props })) as unknown as Editor;
-    await vi.waitFor(() => expect(content()).toContain('G0'));
+    await vi.waitFor(() => expect(content()).toContain('G0'), LOAD);
     type(await view(), ' X1');
     props.value = 'G1 X123456789'; // refused
     flushSync();
@@ -440,7 +445,7 @@ describe('GcodeEditor', () => {
       ontoolarge: (n: number) => refused.push(n),
     });
     app = mount(GcodeEditor, { target, props });
-    await vi.waitFor(() => expect(target.querySelector('.cm-editor')).not.toBeNull());
+    await vi.waitFor(() => expect(target.querySelector('.cm-editor')).not.toBeNull(), LOAD);
     expect((await view()).state.doc.toString()).toBe('');
     expect(refused).toEqual([13]);
   });
@@ -450,7 +455,7 @@ describe('GcodeEditor', () => {
     const { EditorView } = await import('@codemirror/view');
     const props = $state({ value: 'G0', readonly: false, dark: true });
     app = mount(GcodeEditor, { target, props });
-    await vi.waitFor(() => expect(content()).toContain('G0'));
+    await vi.waitFor(() => expect(content()).toContain('G0'), LOAD);
     const v = await view();
     expect(v.state.readOnly).toBe(false);
     expect(v.state.facet(EditorView.darkTheme)).toBe(true);
@@ -490,7 +495,7 @@ describe('GcodeEditor', () => {
     });
     const c = mount(GcodeEditor, { target, props }) as { goToLine(n: number): void };
     app = c as unknown as Record<string, unknown>;
-    await vi.waitFor(() => expect(content()).toContain('G1 X3'));
+    await vi.waitFor(() => expect(content()).toContain('G1 X3'), LOAD);
     props.pathLine = 2;
     flushSync();
     expect(target.querySelector('.gc-path-line')?.textContent).toBe('G1 X2 F100');
@@ -532,28 +537,31 @@ describe('GcodeWorkbench', () => {
     await settle();
     const [loader] = fx.state.loaders;
     expect(loader?.factory).toBe(worker);
-    await vi.waitFor(() => expect(loader?.loads).toHaveLength(1));
+    await vi.waitFor(() => expect(loader?.loads).toHaveLength(1), LOAD);
     expect(loader?.loads[0]).toMatchObject({ text: 'G0 X1', dialect: 'masso-g3-5.13' });
 
     const p = program('first');
     loader?.loads[0]?.resolve(p);
     // Bound into a $state object, the program comes back as Svelte's proxy of it:
     // equal, not identical. (Hosts should bind it to $state.raw: see the README.)
-    await vi.waitFor(() => expect(props.program).toEqual(p));
+    await vi.waitFor(() => expect(props.program).toEqual(p), LOAD);
     expect(loaded[0]?.[0]).toBe(p);
-    await vi.waitFor(() => expect(views('3d')[0]?.named('setProgram').at(-1)?.[1]).toEqual(p));
+    await vi.waitFor(
+      () => expect(views('3d')[0]?.named('setProgram').at(-1)?.[1]).toEqual(p),
+      LOAD,
+    );
 
     // A superseded read is quiet; a real failure is reported.
     props.value = 'G0 X2';
-    await vi.waitFor(() => expect(loader?.loads).toHaveLength(2));
+    await vi.waitFor(() => expect(loader?.loads).toHaveLength(2), LOAD);
     loader?.loads[1]?.reject(Object.assign(new Error('superseded'), { name: 'AbortError' }));
     props.dialect = 'generic';
-    await vi.waitFor(() => expect(loader?.loads).toHaveLength(3));
+    await vi.waitFor(() => expect(loader?.loads).toHaveLength(3), LOAD);
     loader?.loads[2]?.reject(Object.assign(new Error('too slow'), { name: 'TimeoutError' }));
-    await vi.waitFor(() => expect(errors.map((e) => e.name)).toEqual(['TimeoutError']));
+    await vi.waitFor(() => expect(errors.map((e) => e.name)).toEqual(['TimeoutError']), LOAD);
 
     // A click on the path marks its line in the editor and highlights it in the view.
-    await vi.waitFor(() => expect(target.querySelector('.cm-content')).not.toBeNull());
+    await vi.waitFor(() => expect(target.querySelector('.cm-content')).not.toBeNull(), LOAD);
     views('3d')[0]?.pick(1);
     flushSync();
     expect(target.querySelector('.gc-path-line')).not.toBeNull();

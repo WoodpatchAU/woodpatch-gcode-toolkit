@@ -79,6 +79,11 @@ node scripts/check-pack.mjs --out /tmp/packs   # npm tarballs against their allo
 reuse lint              # every file carries copyright + licence information
 ```
 
+`pnpm test` runs each package's tests in turn, one at a time, and carries on past a
+package that fails, so the packages that depend on it still report; it fails if any
+package failed. (pnpm's own order stops at a failing package and skips everything that
+depends on it, even with `--no-bail`, so one red package could hide the others.)
+
 Contributions need a DCO sign-off; see [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ## Licence
