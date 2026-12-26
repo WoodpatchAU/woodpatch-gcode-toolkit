@@ -15,6 +15,8 @@ import { fileURLToPath } from 'node:url';
 import {
   MIN_ENVELOPE,
   MIN_TARGET_SECONDS,
+  OPENING,
+  WORK_ZERO_LINE,
   RUNS_FILE,
   SAFETY,
   checkOut,
@@ -117,7 +119,8 @@ describe('the generated programs', () => {
 
 describe('the safety check refuses', () => {
   const s = readSetup(EXAMPLE, OPTS);
-  const head = 'G21 G90 G17 G94 G54\nM5\nG53 G0 Z-5\nG0 X10 Y10\n';
+  const open = `${WORK_ZERO_LINE}\n${OPENING.join('\n')}\n`;
+  const head = `${open}M5\nG53 G0 Z-5\nG0 X10 Y10\n`;
   const tail = 'G53 G0 Z-5\nM5\nM30\n';
   const xy = { zMoves: false, events: false };
   const ev = { zMoves: false, events: true };
@@ -209,6 +212,47 @@ describe('the safety check refuses', () => {
     ['S0', ev, `${head}M3 S0\nG4 P${dw(2)}\nM5\n${tail}`, /S0 is outside/],
     ['a dwell over 60 s', ev, `${head}G4 P${dw(61)}\n${tail}`, /dwells over 60 s/],
     ['an hour-long dwell', ev, `${head}G4 P1000000000\n${tail}`, /dwells over 60 s/],
+    // The zero is G54's: the work-zero line first, G54 before anything moves, and no
+    // other offset anywhere.
+    [
+      'no work-zero line first',
+      xy,
+      `${head.replace(`${WORK_ZERO_LINE}\n`, '')}${tail}`,
+      /the first line isn't the work-zero line/,
+    ],
+    [
+      'the work-zero line not first',
+      xy,
+      `(x)\n${head}${tail}`,
+      /the first line isn't the work-zero line/,
+    ],
+    [
+      'a move before G54 is selected',
+      xy,
+      `${WORK_ZERO_LINE}\nG21 G90 G17 G94\nM5\nG53 G0 Z-5\nG54 G40 G80\nG0 X10 Y10\n${tail}`,
+      /line 4: a move before G54 is selected/,
+    ],
+    [
+      'no G54 at all',
+      xy,
+      `${head.replace('G54 G40 G80\n', '')}${tail}`,
+      /a move before G54 is selected/,
+    ],
+    ['G55', xy, `${head}G55\nG0 X20 Y10\n${tail}`, /G55 isn't one these programs use/],
+    ['G54.1', xy, `${head}G54.1 P1\n${tail}`, /G54.1 isn't one these programs use/],
+    ['G92', xy, `${head}G92 X0 Y0\n${tail}`, /G92 isn't one these programs use/],
+    [
+      'G40 on a line of its own',
+      xy,
+      `${head}G40\n${tail}`,
+      /G54, G40 and G80 belong together on the opening line only/,
+    ],
+    [
+      'G54 again later',
+      xy,
+      `${head}G54\nG0 X20 Y10\n${tail}`,
+      /G54, G40 and G80 belong together on the opening line only/,
+    ],
   ];
   for (const [name, p, gcode, re] of cases) {
     it(name, () => {
@@ -222,11 +266,20 @@ describe('the safety check refuses', () => {
 });
 
 describe('the bounds accept what they should', () => {
+  it('every generated program opens with the work-zero line, then G54 G40 G80 before any move', () => {
+    const s = readSetup(MASSO, OPTS);
+    for (const p of generatePrograms(s, { events: true })) {
+      const lines = p.gcode.split('\n');
+      assert.equal(lines[0], WORK_ZERO_LINE, p.name);
+      const code = lines.filter((l) => l && !l.startsWith('('));
+      assert.deepEqual(code.slice(0, 2), OPENING, p.name);
+    }
+  });
   it('S up to maxRpm, and dwells up to 60 s, in either dialect', () => {
     for (const record of [EXAMPLE, MASSO]) {
       const s = readSetup(record, OPTS);
       const scale = s.dialect.interpreter.dwellUnits === 'milliseconds' ? 1000 : 1;
-      const g = `G21 G90 G17 G94 G54\nM5\nG53 G0 Z-5\nG0 X10 Y10\nM3 S${s.maxRpm}\nG4 P${60 * scale}\nM5\nG4 P0\nG53 G0 Z-5\nM5\nM30\n`;
+      const g = `${WORK_ZERO_LINE}\n${OPENING.join('\n')}\nM5\nG53 G0 Z-5\nG0 X10 Y10\nM3 S${s.maxRpm}\nG4 P${60 * scale}\nM5\nG4 P0\nG53 G0 Z-5\nM5\nM30\n`;
       const r = checkProgram(s, { zMoves: false, events: true }, g);
       assert.deepEqual(r.problems, [], s.dialect.id);
       const over = g.replace(`P${60 * scale}`, `P${61 * scale}`);

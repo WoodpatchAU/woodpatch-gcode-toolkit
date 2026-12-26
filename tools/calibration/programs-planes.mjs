@@ -40,12 +40,14 @@ import {
   comment,
   GENERATOR_VERSION,
   num,
+  OPENING,
   originRange,
   ProgramsError,
   readSetup,
   RUNS_FILE,
   runsTemplate,
   SAFETY,
+  WORK_ZERO_LINE,
 } from './programs.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -246,7 +248,7 @@ export function planesText(s, p, repeats) {
     originRange(s),
     `Record ${s.record.id} revision ${s.record.revision}, content hash ${s.hash.slice(0, 12)}. Planes set. Generator v${GENERATOR_VERSION}. Body x${repeats}.`,
   ].map(comment);
-  const lines = [...head, ...prologue(s)];
+  const lines = [WORK_ZERO_LINE, ...head, ...prologue(s)];
   lines.push(pl.g);
   for (let i = 0; i < repeats; i++) lines.push(...p.body);
   lines.push(...epilogue(s), '');
@@ -255,7 +257,7 @@ export function planesText(s, p, repeats) {
 
 /** Sets and checks the offset, with nothing moving under it. */
 export const prologue = (s) => [
-  'G21 G90 G17 G94 G54',
+  ...OPENING,
   'M5',
   `G53 G0 Z${num(s.safeZ)}`,
   'G0 X0 Y0',
@@ -299,6 +301,8 @@ export function checkPlanesProgram(s, p, gcode) {
     problems.push(`line ${d.line}: travel: ${d.code}`);
   }
 
+  if (gcode.split('\n')[0] !== WORK_ZERO_LINE)
+    problems.push("the first line isn't the work-zero line (G54, checked on the screen first)");
   // The prologue and epilogue, exactly (no comments, no blank lines): the order is the
   // safety argument (offset set and checked before anything moves under it).
   const code = gcode

@@ -10,7 +10,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { readSetup } from './programs.mjs';
+import { readSetup, WORK_ZERO_LINE } from './programs.mjs';
 import {
   BLOCK_RATE_GUARD,
   OFFSET_P,
@@ -186,6 +186,23 @@ describe('the planes safety check refuses', () => {
         got.join('; '),
       );
     }
+  });
+  it('the work-zero line missing, or not first', () => {
+    const text = withBody('ZX', ok);
+    assert.ok(text.startsWith(`${WORK_ZERO_LINE}\n`));
+    for (const broken of [text.replace(`${WORK_ZERO_LINE}\n`, ''), `(x)\n${text}`]) {
+      const got = checkPlanesProgram(s, { plane: 'ZX' }, broken).problems;
+      assert.ok(
+        got.some((m) => m.includes("the first line isn't the work-zero line")),
+        got.join('; '),
+      );
+    }
+  });
+  it('a prologue without G54 G40 G80', () => {
+    const text = withBody('ZX', ok);
+    const broken = text.replace('G54 G40 G80\n', '');
+    assert.notEqual(broken, text);
+    assert.notDeepEqual(checkPlanesProgram(s, { plane: 'ZX' }, broken).problems, []);
   });
   it('an epilogue that leaves the plane or the offset set', () => {
     const text = withBody('ZX', ok).replace('G17 G54\n', 'G54\n');
