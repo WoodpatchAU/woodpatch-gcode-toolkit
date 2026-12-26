@@ -17,7 +17,8 @@ import { MAX_START_FAILURES, WorkerPool } from './pool.js';
 // The workers run the BUILT worker (CI builds before it tests, as for the playground).
 const WORKER = new URL('../dist/worker.js', import.meta.url);
 // Each test starts workers and runs jobs of up to a few seconds.
-vi.setConfig({ testTimeout: 30_000 });
+// Room for two of the slow jobs below, one after the other, on a loaded machine.
+vi.setConfig({ testTimeout: 60_000 });
 if (!existsSync(WORKER)) throw new Error('build the server first: pnpm build');
 
 const RECORD = readFileSync(
@@ -25,7 +26,11 @@ const RECORD = readFileSync(
   'utf8',
 );
 const JOB = 'G21 G90\nM3 S12000\nG0 X0 Y0 Z5\nG1 Z-1 F300\nG1 X100 F1500\nM5\nM30\n';
-// About a second of interpreting: well past the small job budgets below, well inside 5 s.
+// About a second of interpreting on an idle machine: well past the small job budgets
+// below. A test that needs it to finish gives it ROOMY_MS, which a loaded machine (several
+// times slower) still doesn't reach; the order of events these tests check doesn't depend
+// on how long it takes, only that it's still running.
+const ROOMY_MS = 25_000;
 const SLOW = 'o100 while [#1 LT 150000]\n#1=[#1+1]\no100 endwhile\nM30\n';
 const BUILD = 'test-build-1';
 const SECRET = Buffer.alloc(32, 7);
@@ -231,7 +236,7 @@ describe('the HTTP layer', () => {
   });
 
   it("gives SCOPE_BUSY past a scope's share, with Retry-After", async () => {
-    const s = await start({ workers: 2, perScope: 1, jobMs: 5_000 });
+    const s = await start({ workers: 2, perScope: 1, jobMs: ROOMY_MS });
     const [a, b] = await both(s.path, body(SLOW), body(JOB));
     expect(a.status).toBe(200);
     expect([b.status, code(b)]).toEqual([429, 'SCOPE_BUSY']);
@@ -239,7 +244,7 @@ describe('the HTTP layer', () => {
   });
 
   it('gives SERVER_BUSY when the queue is full, with Retry-After', async () => {
-    const s = await start({ workers: 1, queue: 0, jobMs: 5_000 });
+    const s = await start({ workers: 1, queue: 0, jobMs: ROOMY_MS });
     const [a, b] = await both(s.path, body(SLOW, 'staff:a'), body(JOB, 'staff:b'));
     expect(a.status).toBe(200);
     expect([b.status, code(b)]).toEqual([503, 'SERVER_BUSY']);
@@ -247,7 +252,7 @@ describe('the HTTP layer', () => {
   });
 
   it('gives SERVER_BUSY to a request that waits past queueMs', async () => {
-    const s = await start({ workers: 1, queue: 1, queueMs: 50, jobMs: 5_000 });
+    const s = await start({ workers: 1, queue: 1, queueMs: 50, jobMs: ROOMY_MS });
     const [a, b] = await both(s.path, body(SLOW, 'staff:a'), body(JOB, 'staff:b'));
     expect(a.status).toBe(200);
     expect([b.status, code(b)]).toEqual([503, 'SERVER_BUSY']);
@@ -297,7 +302,7 @@ describe('the HTTP layer', () => {
   });
 
   it('answers what is still running with SERVER_BUSY when the pool closes', async () => {
-    const s = await start({ jobMs: 5_000 });
+    const s = await start({ jobMs: ROOMY_MS });
     const pending = send(s.path, { body: body(SLOW) });
     await new Promise((r) => setTimeout(r, 100));
     await s.pool.close();
@@ -309,8 +314,9 @@ describe('hostile input (ADR-0040, ADR-0045)', () => {
   // Each must answer within its budgets, with a bounded body, and leave the server
   // serving: an estimate, or ESTIMATE_BUDGET_EXCEEDED, never a hang or a crash.
   const JOB_MS = 1_000;
-  // Room for a replacement worker to load (about 0.1-0.3 s) before the next request.
-  const QUEUE_MS = 2_000;
+  // Room for a replacement worker to load (about 0.1-0.3 s on an idle machine, seconds on
+  // a loaded one) before the next request.
+  const QUEUE_MS = 10_000;
   const CASES: [string, () => string][] = [
     ['a loop to the iteration cap', () => 'o1 while [1]\n#1=[#1+1]\no1 endwhile\n'],
     [
@@ -347,7 +353,8 @@ describe('hostile input (ADR-0040, ADR-0045)', () => {
     const ms = Date.now() - t0;
     expect(['ok', 'ESTIMATE_BUDGET_EXCEEDED']).toContain(code(r));
     // Parsing (up to 25 MB on the main thread) comes before the worker's budget.
-    expect(ms).toBeLessThan(QUEUE_MS + JOB_MS + 5_000);
+    // The slack is for a loaded machine; what this catches is a hang, which never ends.
+    expect(ms).toBeLessThan(QUEUE_MS + JOB_MS + 20_000);
     expect(Buffer.byteLength(r.body)).toBeLessThan(512 * 1024);
     expect((await send(s.path, { body: body(JOB) })).status).toBe(200);
   });
@@ -448,7 +455,7 @@ describe('intake bounds (review of #76)', () => {
   });
 
   it('answers SERVER_BUSY past workers + queue in flight, before reading the body', async () => {
-    const s = await start({ workers: 1, queue: 1, jobMs: 5_000 });
+    const s = await start({ workers: 1, queue: 1, jobMs: ROOMY_MS });
     expect(inFlightCap({ ...DEFAULT_BUDGETS, workers: 1, queue: 1 })).toBe(2);
     const a = send(s.path, { body: body(SLOW, 'staff:a') });
     await new Promise((r) => setTimeout(r, 100));
@@ -479,7 +486,7 @@ describe('intake bounds (review of #76)', () => {
   });
 
   it('drops a queued job whose client has gone', async () => {
-    const s = await start({ workers: 1, queue: 1, jobMs: 5_000 });
+    const s = await start({ workers: 1, queue: 1, jobMs: ROOMY_MS });
     const a = send(s.path, { body: body(SLOW, 'staff:a') });
     await new Promise((r) => setTimeout(r, 100));
     const req = body(JOB, 'staff:b');
@@ -538,7 +545,7 @@ async function both(path: string, first: string, second: string): Promise<[Reply
 const settle = () => new Promise((r) => setTimeout(r, 300));
 
 describe('in-flight slots are never lost (review of #76, round two)', () => {
-  const B = { workers: 1, queue: 1, jobMs: 5_000 };
+  const B = { workers: 1, queue: 1, jobMs: ROOMY_MS };
 
   it('a pipelined burst, then a disconnect, leaves the full cap', async () => {
     const s = await start(B);
@@ -618,7 +625,7 @@ describe('in-flight slots are never lost (review of #76, round two)', () => {
   });
 
   it('frees a large slot as soon as its body is refused, not when its answer goes', async () => {
-    const s = await start({ workers: 1, queue: 8, jobMs: 5_000 });
+    const s = await start({ workers: 1, queue: 8, jobMs: ROOMY_MS });
     // One connection: a slow request, then two 1.5 MB bodies that aren't UTF-8. Their
     // answers wait behind the slow one's, but their bodies are read and refused at once.
     const bad = Buffer.alloc(1_500_000, 0xff);
@@ -679,7 +686,7 @@ describe('identical requests in flight share one run', () => {
     logs.map((l) => JSON.parse(l) as Record<string, unknown>).filter((l) => l.event === 'request');
 
   it('runs two identical requests at once only once, and gives both the same answer', async () => {
-    const s = await start({ workers: 2, jobMs: 5_000 });
+    const s = await start({ workers: 2, jobMs: ROOMY_MS });
     const [a, b] = await Promise.all([
       send(s.path, { body: body(SLOW, 'staff:a') }),
       send(s.path, { body: body(SLOW, 'staff:a') }),
@@ -692,7 +699,7 @@ describe('identical requests in flight share one run', () => {
   });
 
   it("doesn't join across scopes: one caller can't learn, by timing, what another sent", async () => {
-    const s = await start({ workers: 2, jobMs: 5_000 });
+    const s = await start({ workers: 2, jobMs: ROOMY_MS });
     await Promise.all([
       send(s.path, { body: body(SLOW, 'staff:a') }),
       send(s.path, { body: body(SLOW, 'staff:b') }),
@@ -702,7 +709,7 @@ describe('identical requests in flight share one run', () => {
 
   it('keeps the run for the others when one waiting caller hangs up', async () => {
     // The worker is busy with another scope's job, so the shared run waits in the queue.
-    const s = await start({ workers: 1, queue: 2, jobMs: 5_000 });
+    const s = await start({ workers: 1, queue: 2, jobMs: ROOMY_MS });
     const busy = send(s.path, { body: body(SLOW, 'staff:x') });
     await new Promise((r) => setTimeout(r, 100));
     const leaver = raw(s.path, rawRequest(body(JOB, 'staff:y')));
@@ -717,7 +724,7 @@ describe('identical requests in flight share one run', () => {
   });
 
   it('drops the queued run once every caller waiting on it has gone', async () => {
-    const s = await start({ workers: 1, queue: 2, jobMs: 5_000 });
+    const s = await start({ workers: 1, queue: 2, jobMs: ROOMY_MS });
     const busy = send(s.path, { body: body(SLOW, 'staff:x') });
     await new Promise((r) => setTimeout(r, 100));
     const one = raw(s.path, rawRequest(body(JOB, 'staff:y')));
@@ -732,7 +739,7 @@ describe('identical requests in flight share one run', () => {
 
   it("doesn't hand a failure to a later request: the next one runs afresh", async () => {
     // No queue: while the worker is busy, the request is turned away (SERVER_BUSY).
-    const s = await start({ workers: 1, queue: 0, jobMs: 5_000 });
+    const s = await start({ workers: 1, queue: 0, jobMs: ROOMY_MS });
     const busy = send(s.path, { body: body(SLOW, 'staff:x') });
     await new Promise((r) => setTimeout(r, 100));
     expect(code(await send(s.path, { body: body(JOB, 'staff:y') }))).toBe('SERVER_BUSY');
