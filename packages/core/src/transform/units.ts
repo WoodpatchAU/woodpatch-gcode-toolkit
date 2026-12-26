@@ -77,6 +77,11 @@ interface TextState {
   readonly motion: number | null;
   /** G99 (cycles end at R) rather than G98: decides what of a G91 cycle carries. */
   readonly retractToR: boolean;
+  /**
+   * A run of canned cycles is open as the line starts (LinuxCNC `cycle_il`, the run's
+   * `cycleSeriesOpen`): a G91 cycle's R is then measured from where that run began.
+   */
+  readonly seriesOpen: boolean;
 }
 
 export function convertUnits(
@@ -408,12 +413,49 @@ export function convertUnits(
       l.tokens.some((t) => t.kind === 'word' && t.letter === 'G' && CYCLES.has(num0(t) ?? -1)),
     );
 
+  // The last line that runs a G91 canned cycle, by the text (-1: none). A motion code or
+  // a cycle's R inside an M66 range matters to the carry only when a G91 cycle can still
+  // read the run it opens, ends or restates (from the review of #37): before that, and in files with no
+  // G91 cycle at all, it's left to the run-time checks like any other line.
+  let lastG91Cycle = -1;
+  {
+    let abs = true;
+    let mot: number | null = null;
+    program.lines.forEach((l, i) => {
+      const ws = l.tokens.filter((t): t is WordToken => t.kind === 'word');
+      let offset = false;
+      for (const w of ws) {
+        if (w.letter !== 'G') continue;
+        const g = num0(w);
+        if (g === 90) abs = true;
+        else if (g === 91) abs = false;
+        else if (g !== null && MOTION.has(g)) mot = g;
+        if (g === 10 || g === 28 || g === 30 || g === 52 || g === 53 || g === 92) offset = true;
+      }
+      const moves = ws.some((w) => 'XYZ'.includes(w.letter));
+      if (!offset && moves && !abs && mot !== null && CYCLES.has(mot)) lastG91Cycle = i;
+    });
+  }
+
   let absolute = true;
   let feedMode: FeedMode = 'per-minute';
   let motion: number | null = null;
   // G98 (back to the initial Z) or G99 (to R) after a canned cycle: decides how much
   // of a G91 cycle's Z is a net move, and so what feeds the rounding carry.
   let retractToR = false;
+  // The open run of canned cycles, by the text, and checked against the run's on the lines
+  // that read it (from the review of #37). A G91 cycle's R is measured from where its run began, so its
+  // rounding takes the carry as it stood THERE (seriesCarry). A line that ends at that
+  // level leaves the carry as it was there; one that ends at the R level, as that R left
+  // it (stickyR, since R carries over while the cycle stays active).
+  let seriesOpen = false;
+  let seriesCarry = 0;
+  /** The plane, by the text: a G91 cycle outside XY measures along another axis. */
+  let plane = 17;
+  /** A cycle line of the open run may not run ("/" or an M66 range). */
+  let seriesSkippable = false;
+  /** The open run's last G91 R: whether it's above the start, and the carry it ends with. */
+  let stickyR: { above: boolean; endCarry: number } | null = null;
   // Two carry chains: lines that always run, and block-deletable ones (see skippable).
   const carries: [Record<Axis, number>, Record<Axis, number>] = [
     { X: 0, Y: 0, Z: 0 },
@@ -432,7 +474,7 @@ export function convertUnits(
     const num = (w: WordToken | undefined) => (w?.value?.kind === 'number' ? w.value.value : null);
     const edits: LineEdit[] = [];
     const before = units;
-    textState.set(n, { units, absolute, feedMode, motion, retractToR });
+    textState.set(n, { units, absolute, feedMode, motion, retractToR, seriesOpen });
     const gs = new Set<number>();
     let ownMotion: number | null = null;
     for (const w of words) {
@@ -452,6 +494,7 @@ export function convertUnits(
       else if (g === 21) units = 'mm';
       else if (g === 90) absolute = true;
       else if (g === 91) absolute = false;
+      else if (g === 17 || g === 18 || g === 19) plane = g;
       else if (g === 98) retractToR = false;
       else if (g === 99) retractToR = true;
       else if (g === 93) feedMode = 'inverse-time';
@@ -550,11 +593,19 @@ export function convertUnits(
       );
     // A motion word (G80, G0–G3, G38.x, a cycle) inside a range ends a G91 cycle series,
     // and an R restates its level, only when the range runs: skipped, two series merge or
-    // the level stays, and the carried R is no longer a net move (review of #37).
+    // the level stays, and the carried R is no longer a net move (review of #37). Only
+    // where a G91 cycle can still read it (from the review of #37): a motion code while a run is open or
+    // one that opens one, a cycle's R; not an arc's R, nor anything once no G91 cycle
+    // follows. With subprograms or loops the text can't tell which run is open: then, as
+    // before, any of them in a file with G91 cycles.
     else if (
       skippedBy !== undefined &&
-      g91Cycles &&
-      ([...gs].some((g) => MOTION.has(g)) || words.some((w) => w.letter === 'R'))
+      (flow
+        ? g91Cycles && ([...gs].some((g) => MOTION.has(g)) || words.some((w) => w.letter === 'R'))
+        : program.lines.indexOf(line) <= lastG91Cycle &&
+          (([...gs].some((g) => MOTION.has(g)) &&
+            (seriesOpen || cycleRuns || [...gs].some((g) => CYCLES.has(g)))) ||
+            (cycleRuns && words.some((w) => w.letter === 'R'))))
     )
       error(
         n,
@@ -562,6 +613,28 @@ export function convertUnits(
         `M66 at line ${skippedBy} skips this line when its input condition is met, and this ${[...gs].some((g) => MOTION.has(g)) ? 'motion code would then not end a G91 cycle series' : 'R would then not set the retract level (the file has G91 canned cycles, whose R is measured from where their series began)'}: the result would depend on the input. Refusing`,
       );
     const carry = carries[skippable ? 1 : 0];
+    if (cycleRuns && !seriesOpen) {
+      seriesCarry = carry.Z;
+      seriesSkippable = false;
+      stickyR = null;
+    }
+    if (cycleRuns && skippable) seriesSkippable = true;
+    const g91Cycle = cycleRuns && !absolute;
+    // The interpreter models canned cycles in the XY plane only (ADR-0020); LinuxCNC runs
+    // G18/G19 ones, measuring R along Y or X. Its carry would be along the wrong axis.
+    if (g91Cycle && plane !== 17)
+      error(
+        n,
+        'TRANSFORM_UNSUPPORTED_CODE',
+        `A G91 canned cycle in the G${plane} plane isn't modelled, so where its R is measured from can't be checked. Refusing`,
+      );
+    /** Whether a word's value doesn't convert exactly at the written precision. */
+    const inexact = (w: WordToken, f: number): boolean => {
+      if (w.value?.kind !== 'number') return false;
+      const exact = w.value.value * f;
+      const src = line.text.slice(w.value.span.start, w.value.span.end);
+      return Math.abs(Number(formatConverted(exact, src, places)) - exact) > 1e-9;
+    };
     const repeats =
       cycleRuns &&
       !absolute &&
@@ -577,6 +650,8 @@ export function convertUnits(
       const L = w.letter;
       let f: number;
       let axis: Axis | undefined;
+      /** A G91 cycle's R: measured from where the run began. */
+      let fromSeries = false;
       if (L === 'X' || L === 'Y' || L === 'Z') {
         f = lengthFactor;
         // A G91 canned cycle's Z isn't a net move (G98 returns to the initial Z), so it
@@ -613,7 +688,20 @@ export function convertUnits(
         f = lengthFactor;
         // Under G99 a G91 cycle ends at R: that IS a net Z move, and carries. So it is
         // under G98 when R is above the start (it returns to the higher of the two).
-        if (!absolute && cycleRuns && (retractToR || w.value.value > 0)) axis = 'Z';
+        // R is measured from where the run began, so it takes the carry from there
+        // (from the review of #37), whatever this line's own start.
+        if (g91Cycle) {
+          if (seriesSkippable && (seriesCarry !== 0 || inexact(w, lengthFactor))) {
+            error(
+              n,
+              'TRANSFORM_CONTROL_FLOW',
+              "This G91 canned cycle's R is measured from where its run of cycles began, and a cycle line of that run may not run (block delete or an M66 range), so where it began depends on the switch or the input. Refusing",
+            );
+            continue;
+          }
+          fromSeries = true;
+          if (retractToR || w.value.value > 0) axis = 'Z';
+        }
       } else if (L === 'Q') {
         if (gs.has(64) && g64Shared()) {
           error(
@@ -663,7 +751,12 @@ export function convertUnits(
         );
         continue;
       }
-      if (f === 1) continue;
+      if (f === 1) {
+        // Already in the target's units, so written as it is, with no rounding: still the
+        // run's last R, ending where the run began plus exactly R.
+        if (fromSeries) stickyR = { above: w.value.value > 0, endCarry: seriesCarry };
+        continue;
+      }
       const src = line.text.slice(w.value.span.start, w.value.span.end);
       const exact = w.value.value * f;
       // An incremental word absorbs the rounding carried along its axis, so a long G91
@@ -673,7 +766,8 @@ export function convertUnits(
       if (axis) {
         const loose =
           writable(exact) && Math.abs(Number(formatConverted(exact, src, places)) - exact) > 1e-9;
-        if (loose && (flow || repeats)) {
+        // A G91 cycle's R is measured from the run's start on every repeat: it counts once.
+        if (loose && (flow || (repeats && !fromSeries))) {
           error(
             n,
             'TRANSFORM_UNITS_DRIFT',
@@ -691,7 +785,7 @@ export function convertUnits(
           );
           continue;
         }
-        target = exact + carry[axis];
+        target = exact + (fromSeries ? seriesCarry : carry[axis]);
       }
       // Beyond what any controller reads (ADR-0033's MAX_WRITTEN): refuse, never write
       // an exponent (review of #37, after the same fix to the other transforms).
@@ -721,11 +815,47 @@ export function convertUnits(
         continue;
       }
       if (axis) carry[axis] = target - Number(text);
+      if (fromSeries)
+        stickyR = {
+          above: w.value.value > 0,
+          endCarry: seriesCarry + exact - Number(text),
+        };
       if (text !== src) {
         edits.push({ span: w.value.span, text });
         changed = true;
       }
     }
+    if (g91Cycle) {
+      // A G91 cycle ends at the R level (G99, or G98 with R above the start) or back at
+      // the level where the run began: the carry is what that level was left with.
+      const hasR = words.some((w) => w.letter === 'R');
+      if (!hasR && stickyR === null)
+        error(
+          n,
+          'TRANSFORM_UNSUPPORTED_WORD',
+          "This G91 canned cycle reuses an R that was given under G90, so where it ends can't be told from the text. Refusing",
+        );
+      else {
+        const end =
+          stickyR !== null && (retractToR || stickyR.above) ? stickyR.endCarry : seriesCarry;
+        // A line that may not run keeps its rounding in a chain of its own, while where it
+        // ends was rounded on the chain that opened the run. Writing that here would count
+        // it twice; it's harmless only when it leaves the chain as it was. Otherwise where
+        // the run is depends on whether the line runs (block delete or the M66 input).
+        if (!skippable) carry.Z = end;
+        else if (Math.abs(end - carry.Z) > 1e-9)
+          error(
+            n,
+            'TRANSFORM_CONTROL_FLOW',
+            'This G91 canned cycle line may not run (block delete or an M66 range), and the level it ends at was rounded differently from where it starts, so where the program carries on depends on the switch or the input. Refusing',
+          );
+      }
+    }
+    // LinuxCNC 2.9 convert_motion: a line that runs a motion other than a cycle ends the
+    // run; a cycle line opens or continues it; any other line leaves it (ADR-0020).
+    if (cycleRuns) seriesOpen = true;
+    else if (motion === null || !CYCLES.has(motion)) seriesOpen = false;
+    if (cycleRuns && absolute && words.some((w) => w.letter === 'R')) stickyR = null;
     if (changed) converted++;
     lines.push(edits.length ? editLine(line, edits) : line);
   }
@@ -970,6 +1100,16 @@ function modeDifference(t: TextState, run: ModalState, line: Line | undefined): 
     (t.motion !== null && CYCLES.has(t.motion) && has('XYZ'));
   if (cycle && (run.retract === 'r-plane') !== t.retractToR)
     diffs.push(`with ${run.retract === 'r-plane' ? 'G99' : 'G98'} retract`);
+  // A G91 cycle measures R from where its run began (from the review of #37): whether one is open as the
+  // line starts is read from the run, and the text may only agree with it.
+  const g91 = words.some((w) => w.letter === 'G' && num0(w) === 91);
+  const g90 = words.some((w) => w.letter === 'G' && num0(w) === 90);
+  if (cycle && (g91 || (!t.absolute && !g90)) && run.cycleSeriesOpen !== t.seriesOpen)
+    diffs.push(
+      run.cycleSeriesOpen
+        ? 'inside a run of canned cycles that began earlier'
+        : 'as the start of a new run of canned cycles',
+    );
   // The words a modal motion would read: those no code on the line takes for itself.
   const ownMotion = words.some((w) => w.letter === 'G' && MOTION.has(num0(w) ?? -1));
   const owned = words

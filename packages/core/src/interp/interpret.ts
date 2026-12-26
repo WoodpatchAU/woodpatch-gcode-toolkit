@@ -2962,6 +2962,7 @@ class Interpreter {
       cutterCompensation: this.cutterComp,
       toolLengthOffset: this.toolLength,
       retract: this.retract,
+      cycleSeriesOpen: this.cycleInitial !== null,
       pathControl: this.pathControl,
       position: { ...this.position },
       feedRate: this.feedRate,
