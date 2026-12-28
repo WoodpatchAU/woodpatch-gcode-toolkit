@@ -851,7 +851,7 @@ export function convertUnits(
           ? 'its R is not known from the text'
           : g90Units === undefined
             ? null
-            : dialect.interpreter.cycleRAcrossModes === 'untested'
+            : dialect.interpreter.cycleRAcrossModes !== 'same-number'
               ? "what this controller does with it isn't known"
               : g90Units !== units
                 ? 'the units changed after it was given'

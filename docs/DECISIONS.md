@@ -2018,20 +2018,26 @@ tenth review.
   cycle follows. An arc's R, a G90 cycle's R with no G91 cycle after it, and a motion code
   before any run now convert. With subprograms or loops the text can't tell which run is
   open, so the file-wide rule stays there.
-
-**Amended 2026-12-29: a G91 cycle that reuses an R given under G90.** Refused until now.
-
-- **LinuxCNC keeps the number** (`interp_cycles.cc`: `cycle_r`, then `r = r_number +
-old_cc` under G91), so the R given as a height is reused as a distance from where the run
-  began. It converts, and its rounding is carried as a G91 R's is.
-- **Whether a controller does that is a dialect rule,** `cycleRAcrossModes`. Masso's docs
-  don't say and it hasn't been tested there, so on Masso it's still refused.
-- **Still refused everywhere:** when the units changed after that R was given; when a cycle
-  line of the run may not run; and with subroutines or loops, where the text can't say
-  which R ran last.
 - **Measured:** 200 programs with a restated G91 R inside each run (random R, K=100, both
   directions, G98 and G99): 61 were refused before, and the worst accepted was 1.94 µm;
   now none are refused, and the worst is 1.0 µm.
+
+**Amended 2026-12-28: a G91 cycle that reuses an R given under G90.** Refused until now.
+
+- **LinuxCNC keeps the number** (`interp_cycles.cc`: `convert_cycle` takes `cycle_r`, and
+  `convert_cycle_xy` adds it to `old_cc` under G91), so the R given as a height is reused
+  as a distance from where the run began. It converts, and its rounding is carried as a
+  G91 R's is.
+- **Whether a controller does that is a dialect rule,** `cycleRAcrossModes`. Only
+  `same-number` converts; anything else, a rules object without the rule included, is
+  refused. Masso's docs don't say and it hasn't been tested there, so it's `untested`.
+- **Still refused everywhere:** when the units changed after that R was given; when a cycle
+  line of the run may not run; and with subroutines or loops, where the text can't say
+  which R ran last.
+- **Measured:** 120 programs of G90 and G91 cycles mixed, both directions, for each of 3,
+  30 and 100 runs of cycles: 102, 8 and 0 converted before; 120, 120 and 118 do now, and
+  the worst is 1.92 µm. The final check refuses the other 2: a G90 cycle under G98 goes
+  back to where the run began, but its Z clears the rounding carried to there.
 
 ## ADR-0035: Whole-job checks
 

@@ -1330,6 +1330,11 @@ describe('units: where a G91 run of canned cycles began (deferred from the revie
     };
     // Masso: not in its docs, not tested on the machine.
     refuses(g90R(), "isn't known", MASSO_G3);
+    // A rules object with no such rule (one written before it existed, from JavaScript):
+    // not known either.
+    const older: Partial<Dialect['interpreter']> = { ...LINUXCNC.interpreter };
+    Reflect.deleteProperty(older, 'cycleRAcrossModes');
+    refuses(g90R(), "isn't known", { ...LINUXCNC, interpreter: older } as Dialect);
     refuses(g90R('G20\n'), 'the units changed');
     // Two cycle lines that may not run: which R was last depends on the switch.
     refuses(g90R('G90\n/X0 Y0 R38.1\nG91\n'), 'may not run');
