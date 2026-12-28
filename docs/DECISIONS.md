@@ -2047,8 +2047,21 @@ tenth review.
   which R ran last.
 - **Measured:** 120 programs of G90 and G91 cycles mixed, both directions, for each of 3,
   30 and 100 runs of cycles: 102, 8 and 0 converted before; 120, 120 and 118 do now, and
-  the worst is 1.92 µm. The final check refuses the other 2: a G90 cycle under G98 goes
-  back to where the run began, but its Z clears the rounding carried to there.
+  the worst is 1.92 µm. The final check refused the other 2, until the next amendment.
+
+**Amended 2026-12-29: a G90 cycle under G98 keeps the rounding of the level it goes back
+to.** Its Z word is the hole's bottom, not where the line ends, so it no longer clears the
+carry: the carry is what it was where the run of cycles began.
+
+- **Not where a cycle line of the run may not run** (block delete or an M66 range), nor in
+  G18/G19, where Z is a position: there it's cleared, as before.
+- **With R above the start** the line ends at R instead, which the text can't tell. The
+  carry is then off by less than one written step, once: the next absolute Z clears it, and
+  the final check still measures the result.
+- **Measured:** 120 programs each, both directions, 3, 30 and 100 runs of cycles. G90 and
+  G91 mixed (LinuxCNC): the last 2 convert, and the worst is 1.86 µm. The same with R above
+  the start: 115 → 120 at 100 runs, worst 1.79 µm. G90 cycles only (LinuxCNC and Masso): 118
+  → 120 at 30 runs and 115 → 120 at 100, worst 1.44 µm.
 
 ## ADR-0035: Whole-job checks
 

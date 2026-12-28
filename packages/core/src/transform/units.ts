@@ -450,6 +450,8 @@ export function convertUnits(
   // it (stickyR, since R carries over while the cycle stays active).
   let seriesOpen = false;
   let seriesCarry = 0;
+  /** The skippable lines' chain as the run began: that level holds their rounding too. */
+  let seriesSkipCarry = 0;
   /**
    * The units the open run of cycles began in, or null. A line that may not run (block
    * delete or an M66 range) doesn't end the run here: where it's skipped, the run goes on.
@@ -635,6 +637,7 @@ export function convertUnits(
     const carry = carries[skippable ? 1 : 0];
     if (cycleRuns && !seriesOpen) {
       seriesCarry = carry.Z;
+      seriesSkipCarry = carries[1].Z;
       seriesSkippable = false;
       stickyR = null;
     }
@@ -898,6 +901,15 @@ export function convertUnits(
             'This G91 canned cycle line may not run (block delete or an M66 range), and the level it ends at was rounded differently from where it starts, so where the program carries on depends on the switch or the input. Refusing',
           );
       }
+    }
+    // A G90 cycle under G98 goes back to where the run began, so its Z word (the hole's
+    // bottom) fixes no position: the carries are what that level was left with. With R
+    // above the start it ends at R instead, which the text can't tell; the carry is then
+    // off by less than one written step, once, and the final check still measures it.
+    // (In G18/G19 the cycle runs along Y or X, and its Z word is a position.)
+    if (cycleRuns && absolute && !retractToR && plane === 17 && !seriesSkippable) {
+      carry.Z = seriesCarry;
+      carries[1].Z = seriesSkipCarry;
     }
     // LinuxCNC 2.9 convert_motion: a line that runs a motion other than a cycle ends the
     // run; a cycle line opens or continues it; any other line leaves it (ADR-0020).
