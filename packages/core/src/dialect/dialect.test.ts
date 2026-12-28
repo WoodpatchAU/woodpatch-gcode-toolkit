@@ -141,6 +141,19 @@ describe('Masso rules', () => {
     expect(codes('G0 Z5\nG81 X1 Z-1 R1 F100\nG83 X2 Z-1 R1 Q1', { dialect: LINUXCNC })).toEqual([]);
   });
 
+  it('warns where a run of canned cycles goes on through G20/G21, on that line only', () => {
+    const at = (src: string, dialect: typeof GENERIC) =>
+      interpret(parse(src), { dialect })
+        .diagnostics.filter((d) => d.code === 'SEMANTIC_CYCLE_UNITS_CHANGED')
+        .map((d) => `${d.severity} ${d.line}`);
+    const start = 'G21 G90\nG0 Z40\nG81 X0 Z37 R39 F100\n';
+    for (const dialect of [LINUXCNC, MASSO_G3, GENERIC]) {
+      expect(at(`${start}G20\nX1\nG80`, dialect)).toEqual(['warning 5']);
+      expect(at(`${start}G80\nG20\nG81 X1 Z1.4 R1.5 F4\nG80`, dialect)).toEqual([]);
+      expect(at(`${start}G20\nG21\nX1\nG80`, dialect)).toEqual([]);
+    }
+  });
+
   it('reads MSG after an N word, clears on a bare MSG, and knows MSG_W/MSG_SW', () => {
     const steps = run('N10 MSG Load Material\nN30 MSG\nMSG_W to phone\nMSG_SW both', masso).steps;
     expect(steps).toEqual([

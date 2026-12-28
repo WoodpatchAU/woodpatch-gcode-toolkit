@@ -450,6 +450,11 @@ export function convertUnits(
   // it (stickyR, since R carries over while the cycle stays active).
   let seriesOpen = false;
   let seriesCarry = 0;
+  /**
+   * The units the open run of cycles began in, or null. A line that may not run (block
+   * delete or an M66 range) doesn't end the run here: where it's skipped, the run goes on.
+   */
+  let cycleUnits: Units | null = null;
   /** The plane, by the text: a G91 cycle outside XY measures along another axis. */
   let plane = 17;
   /** A cycle line of the open run may not run ("/" or an M66 range). */
@@ -612,6 +617,18 @@ export function convertUnits(
         'TRANSFORM_CONTROL_FLOW',
         `M66 at line ${skippedBy} skips this line when its input condition is met, and this ${[...gs].some((g) => MOTION.has(g)) ? 'motion code would then not end a G91 cycle series' : 'R would then not set the retract level (the file has G91 canned cycles, whose R is measured from where their series began)'}: the result would depend on the input. Refusing`,
       );
+    // What a run of cycles keeps (its start level, Z, R and Q) isn't rescaled by G20/G21 on
+    // LinuxCNC (interp_convert.cc, convert_length_units), and isn't known on Masso. So the
+    // original's own heights aren't the ones a converted program would have.
+    if (cycleRuns) {
+      cycleUnits ??= units;
+      if (cycleUnits !== units)
+        error(
+          n,
+          'TRANSFORM_UNSUPPORTED_CODE',
+          'This canned cycle continues a run that began in other units. LinuxCNC reads the heights kept from before the G20/G21 in the new units, and what other controllers do is not known, so no conversion is sure to move as the original does. Put G80 before the change, and give the whole cycle again after it. Refusing',
+        );
+    } else if (!skippable && ownMotion !== null && !CYCLES.has(ownMotion)) cycleUnits = null;
     const carry = carries[skippable ? 1 : 0];
     if (cycleRuns && !seriesOpen) {
       seriesCarry = carry.Z;

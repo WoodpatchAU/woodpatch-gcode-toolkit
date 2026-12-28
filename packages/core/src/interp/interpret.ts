@@ -204,6 +204,8 @@ class Interpreter {
   private cycleInitial: number | null = null;
   /** What was known of the initial level's Z when it was set (the travel check). */
   private cycleInitialPinned = false;
+  /** The units that level was set in: see the warning in `cycle`. */
+  private cycleInitialUnits: ModalState['units'] = 'mm';
   private cycleInitialFrame = 0;
   private offsetCache: Position | null = null;
 
@@ -2049,9 +2051,21 @@ class Interpreter {
     const offset = this.offset();
     if (this.cycleInitial === null) {
       this.cycleInitial = pos.Z;
+      this.cycleInitialUnits = this.units;
       this.cycleInitialPinned = this.isPinned('Z');
       this.cycleInitialFrame = this.pointIds[2];
     }
+    // LinuxCNC 2.9 rescales the position and the offsets on G20/G21 (interp_convert.cc,
+    // convert_length_units), but not what a run of cycles keeps: the level where it began
+    // (cycle_il), Z (cycle_cc), R (cycle_r) and Q (cycle_q), which interp_cycles.cc then
+    // reads in the new units. Drawn here as the lengths they were.
+    if (this.cycleInitialUnits !== this.units)
+      this.report(
+        n,
+        'warning',
+        'SEMANTIC_CYCLE_UNITS_CHANGED',
+        `G20/G21 changed the units inside this run of canned cycles. LinuxCNC reads the heights it kept from before the change in the new units, 25.4 times off, and other controllers may too; the preview draws them unchanged. Put G80 before the change, and give the whole cycle again after it`,
+      );
     let initial = this.cycleInitial;
     const incremental = this.distance === 'incremental';
     const x = get('X');
