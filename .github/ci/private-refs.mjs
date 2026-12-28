@@ -8,6 +8,7 @@
 // (all private; deliberately not named here, since this file is public), the
 // organisation's owner/repo#NNNN form, and a link to an issue or PR numbered in the
 // thousands unless it's on github.com under another owner (an upstream project's).
+// Links are read twice: as written, and as a browser would resolve them (see resolved).
 //
 // A bare "#" and 4-5 digits is not: in a G-code toolkit it is also a G-code parameter
 // (`#5221`, [#5422 GT -10]) or an upstream project's issue. Six or more digits are
@@ -22,11 +23,9 @@
 // Known gaps, accepted in review (so they're deliberate): a private number in the 5000s
 // on a line about G-code; glued forms (issue#NNNN, PR#NNNN, a private repo's name glued
 // to #NNNN); a fullwidth or zero-width "#", or &#35; or &#x23;; another owner's x/y#NNNN;
-// a private repository's NAME (no number) behind an unusual host spelling
-// (github.com:443/, github.com./, github.com//, a backslash, %57 or an entity in the
-// owner); and a
-// private number smuggled into an outside list ("LinuxCNC #1528/#NNNN"); and shapes that
-// are valid G-code too: "#NNNN = 3 open items", "#NNNN = [WIP]", "#NNNN = ...",
+// a link whose text only becomes one after more than one decoding, or through a
+// redirect; a private number smuggled into an outside list ("LinuxCNC #1528/#NNNN"); and
+// shapes that are valid G-code too: "#NNNN = 3 open items", "#NNNN = [WIP]", "#NNNN = ...",
 // "#NNNN=1 of 3", "[#NNNN and #44]", "[#NNNN - 2 follow-ups]".
 import { realpathSync } from 'node:fs';
 import process from 'node:process';
@@ -58,7 +57,26 @@ const LINKED_NUMBER = [
 ];
 const ORG_LINK = /github\.com[/:]woodpatchau\/([a-z0-9._-]+)/gi;
 const ORG_RAW = /raw\.githubusercontent\.com\/woodpatchau\/([a-z0-9._-]+)/gi;
+const ORG = 'woodpatchau';
 const OWN_REPO = 'woodpatch-gcode-toolkit';
+// A GitHub host in resolved text (a trailing dot and a port allowed), and the path after
+// it: up to a separator, a query or a fragment. The path is part of the match, so a long
+// line of hosts is still read once.
+const GITHUB_PATH = /github(?:usercontent)?\.com\.?(?::[0-9]*(?=[/:]))?[/:]([^\s"'`()<>[\],?#]*)/gi;
+// The named character references that can spell part of a URL.
+const NAMED = new Map([
+  ['period', '.'],
+  ['sol', '/'],
+  ['bsol', '\\'],
+  ['colon', ':'],
+  ['percnt', '%'],
+  ['hyphen', '-'],
+  ['dash', '-'],
+  ['lowbar', '_'],
+  ['amp', '&'],
+  ['Tab', ''],
+  ['NewLine', ''],
+]);
 // An outside project's issue: its name RIGHT BEFORE the number (optionally "issue(s)",
 // "PR(s)" or "bug(s)" between), and a "/#NNNN" list continuing it, as in
 //   LinuxCNC issues #1528/#2169
@@ -72,6 +90,8 @@ const REPO_REF = /\b([A-Za-z0-9-]{1,39})\/[A-Za-z0-9._-]{1,100}#[0-9]{4,5}/g;
 // ...and an operand after it: a number, a parameter, a bracket or a function (SIN[…]).
 const EXPR_NEXT =
   /^\s*([-+*/]|\*\*|(EQ|NE|GT|GE|LT|LE|AND|OR|XOR|MOD)\b)\s*([-+]?[0-9.]|#|\[|[A-Z]+\[)/i;
+// How far around a number the rules look: past it, the number isn't exempted (refused).
+const CONTEXT = 200;
 const ABOUT_GCODE = /\b[GM][0-9]|param|coordinate|offset|\bhome\b|\baxis\b|position/i;
 
 /** The owner of a GitHub URL if it's another owner's, unambiguously; else undefined. */
@@ -86,8 +106,43 @@ function outsideOwner(url) {
   return owner === 'woodpatchau' ? undefined : owner;
 }
 
-/** Whether one line of text refers to private work. */
-export function leaks(text) {
+/**
+ * The text as a browser would read its URLs, for the link rules only: character
+ * references decoded, then percent-encoding, "\\" as "/", compatibility forms (a
+ * fullwidth letter or dot) as the plain ones, and what a URL drops (tabs, and invisible
+ * characters in a host) dropped. It can only add refusals: the text as written is
+ * checked too.
+ */
+function resolved(text) {
+  return text
+    .replace(/&(?:#([0-9]+)|#x([0-9a-f]+)|([a-z]{3,7}));?/gi, (all, dec, hex, name) => {
+      if (name !== undefined) return NAMED.get(name) ?? all;
+      const code = dec !== undefined ? Number(dec) : Number.parseInt(hex, 16);
+      return code <= 0x10ffff ? String.fromCodePoint(code) : all;
+    })
+    .replace(/%([0-7][0-9a-f])/gi, (_, hex) => String.fromCharCode(Number.parseInt(hex, 16)))
+    .normalize('NFKC')
+    .replace(/\u3002/g, '.')
+    .replace(/[\t\r\n\u00ad\u200b-\u200d\u2060\ufeff]/g, '')
+    .replace(/\\/g, '/');
+}
+
+/** Whether a GitHub URL's path, its "." and ".." resolved, is in a private repository. */
+function privatePath(path) {
+  const parts = [];
+  for (const part of path.toLowerCase().split('/')) {
+    if (part === '..') parts.pop();
+    else if (part !== '' && part !== '.') parts.push(part);
+  }
+  // The owner is usually first, but not on every host (api.github.com/repos/o/r).
+  const at = parts.indexOf(ORG);
+  const repo = at < 0 ? undefined : parts[at + 1];
+  // Punctuation that ends a sentence isn't part of the name.
+  return repo !== undefined && repo.replace(/[.;:!]+$/, '').replace(/\.git$/, '') !== OWN_REPO;
+}
+
+/** Whether a line has a link to private work, by its organisation or its number. */
+function privateLink(text) {
   for (const m of text.matchAll(ORG_LINK))
     if ((m[1] ?? '').toLowerCase().replace(/\.git$/, '') !== OWN_REPO) return true;
   for (const m of text.matchAll(ORG_RAW)) if ((m[1] ?? '').toLowerCase() !== OWN_REPO) return true;
@@ -101,6 +156,15 @@ export function leaks(text) {
     if (m.index - (sep + 1) > MAX_URL) return true;
     if (outsideOwner(text.slice(sep + 1, m.index)) === undefined) return true;
   }
+  return false;
+}
+
+/** Whether one line of text refers to private work. */
+export function leaks(text) {
+  if (privateLink(text)) return true;
+  const read = resolved(text);
+  if (read !== text && privateLink(read)) return true;
+  for (const m of read.matchAll(GITHUB_PATH)) if (privatePath(m[1] ?? '')) return true;
   // Spans of text that are an outside project's own references.
   const outside = [];
   for (const m of text.matchAll(OUTSIDE_REF)) outside.push([m.index, m.index + m[0].length]);
@@ -122,22 +186,34 @@ export function leaks(text) {
     if ((m[1] ?? '').toLowerCase() === 'woodpatchau') return true;
     outside.push([m.index, m.index + m[0].length]);
   }
+  // The numbers come in order, so one pass over the spans, in order, finds each one's.
+  outside.sort(([a], [b]) => a - b);
+  let next = 0;
+  let covered = 0;
+  /** Whether the line is about G-code: asked at most once, however many numbers it has. */
+  let aboutGcode;
   for (const m of text.matchAll(NUMBER)) {
     const hash = (m.index ?? 0) + (m[1] ?? '').length;
-    if (outside.some(([from, to]) => hash >= from && hash < to)) continue;
+    for (; next < outside.length && outside[next][0] <= hash; next++)
+      covered = Math.max(covered, outside[next][1]);
+    if (hash < covered) continue;
     const before = m[1] ?? '';
     const end = (m.index ?? 0) + m[0].length;
-    const rest = text.slice(end);
+    const rest = text.slice(end, end + CONTEXT);
     const n = Number(m[2]);
     const parameter = n >= 5000 && n <= 5999;
     // In an expression: a sign or comparison follows, or a system parameter closes it.
     if (before === '[' && (EXPR_NEXT.test(rest) || (parameter && /^\s*\]/.test(rest)))) continue;
     // Assigned to: #1000=5. Assigned from another parameter: #100=#5221.
     if (/^\s*=\s*([-+]?[0-9.]|#|\[)/.test(rest)) continue;
-    if (before === '=' && /#([0-9]+|<[^>]*>)\s*$/.test(text.slice(0, hash - 1))) continue;
+    if (
+      before === '=' &&
+      /#([0-9]+|<[^>]*>)\s*$/.test(text.slice(Math.max(0, hash - 1 - CONTEXT), hash - 1))
+    )
+      continue;
     // Prose writes a parameter, and a reference, in backticks or quotes: only the 5000s.
     if (parameter && ((before !== '' && '`\'"'.includes(before)) || rest[0] === '`')) continue;
-    if (parameter && ABOUT_GCODE.test(text)) continue;
+    if (parameter && (aboutGcode ??= ABOUT_GCODE.test(text))) continue;
     return true;
   }
   return false;
