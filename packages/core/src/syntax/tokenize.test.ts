@@ -105,26 +105,30 @@ describe('the tokenizer on hostile lines', () => {
     // value scanning every following letter. (The sign and "#" chains were recursive,
     // not slow: the no-throw test above covers them.)
     const lines = (n: number) => ['N1 '.repeat(n / 2) + 'M3 '.repeat(n / 2), 'X'.repeat(n)];
-    const time = (n: number) =>
-      lines(n).map((l) => {
-        let best = Infinity;
-        for (let k = 0; k < 3; k++) {
-          const t0 = performance.now();
-          tokenizeLine(l, 1);
-          best = Math.min(best, performance.now() - t0);
-        }
-        return best;
-      });
-    const small = time(10_000);
-    const large = time(80_000);
-    // Eight times the length: about 8x the time if linear, 64x if quadratic. A bound of
-    // 32x leaves room for a busy CI machine (the review saw up to 8.4x on 4x lengths
-    // under load) and still fails a quadratic scan. The floor ignores sub-ms runs.
-    large.forEach((t, i) =>
-      expect(t, `pattern ${i}: ${small[i]} ms → ${t} ms`).toBeLessThan(
-        Math.max(32 * (small[i] as number), 40),
-      ),
-    );
+    const time = (l: string) => {
+      const t0 = performance.now();
+      tokenizeLine(l, 1);
+      return performance.now() - t0;
+    };
+    const small = lines(5_000);
+    const large = lines(80_000);
+    // Sixteen times the length: about 16x the time if linear, 256x if quadratic. A bound
+    // of 64x is well clear of both, and the floor ignores short runs. Each length's best
+    // reading counts, and a pause (garbage collection, a busy machine) only gets more
+    // readings, for up to 2 s: a quadratic scan is over the bound in each.
+    large.forEach((l, i) => {
+      const s = small[i] as string;
+      // The first readings also warm the tokenizer up, so that the short line isn't slow.
+      let short = Math.min(...Array.from({ length: 10 }, () => time(s)));
+      let long = Infinity;
+      const bound = () => Math.max(64 * short, 40);
+      const started = performance.now();
+      while (long >= bound() && performance.now() - started < 2000) {
+        short = Math.min(short, time(s));
+        long = Math.min(long, time(l));
+      }
+      expect(long, `pattern ${i}: ${short} ms → ${long} ms`).toBeLessThan(bound());
+    });
   }, 60_000);
 });
 
