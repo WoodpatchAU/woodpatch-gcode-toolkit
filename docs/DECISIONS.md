@@ -575,6 +575,10 @@ the source retracts to the clearance plane.
   - The units conversion (ADR-0034) refuses the program on every controller: in one unit,
     it would move differently from the original. G80 before the change, and the whole
     cycle again after it, converts.
+- **G90/G91 inside a run of cycles** (amended 2026-12-29). The preview reads an R or Z kept
+  from the other distance mode in the mode of the line that reuses it, as LinuxCNC does.
+  Where the dialect's `cycleRAcrossModes` (ADR-0034) isn't `same-number`, that's a guess,
+  so each such cycle line warns (`SEMANTIC_CYCLE_MODE_CHANGED`).
 
 LinuxCNC's two worked G81 examples (absolute, and incremental with L3) are tests,
 checked move for move against its documentation.

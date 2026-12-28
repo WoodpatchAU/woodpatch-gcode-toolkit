@@ -154,6 +154,29 @@ describe('Masso rules', () => {
     }
   });
 
+  it('warns where a canned cycle reuses an R or Z from the other distance mode', () => {
+    const at = (src: string, dialect: typeof GENERIC) =>
+      interpret(parse(src), { dialect })
+        .diagnostics.filter((d) => d.code === 'SEMANTIC_CYCLE_MODE_CHANGED')
+        .map((d) => `${d.severity} ${d.line} ${/reuses the (.*?) given/.exec(d.message)?.[1]}`);
+    const g90 = 'G21 G90\nG0 Z5\nG81 X0 Z-1 R1 F100\n';
+    const g91 = 'G21 G91\nG81 X1 Z-2 R-1 F100\n';
+    // Each line that reuses one, by name, until it's given again.
+    expect(at(`${g90}G91\nX1\nX1\nG80`, MASSO_G3)).toEqual([
+      'warning 5 R and Z',
+      'warning 6 R and Z',
+    ]);
+    expect(at(`${g90}G91 X1 Z-2\nX1 R1\nX1\nG80`, MASSO_G3)).toEqual(['warning 4 R']);
+    expect(at(`${g90}G91 X1 R1\nG80`, MASSO_G3)).toEqual(['warning 4 Z']);
+    expect(at(`${g91}G90\nX5\nG80`, MASSO_G3)).toEqual(['warning 4 R and Z']);
+    // Back in the mode they were given in, or given again: nothing to say.
+    expect(at(`${g90}G91\nG90\nX1\nG80`, MASSO_G3)).toEqual([]);
+    expect(at(`${g90}G91 X1 Z-2 R1\nX1\nG80`, MASSO_G3)).toEqual([]);
+    // LinuxCNC is known to keep the number.
+    for (const dialect of [LINUXCNC, GENERIC])
+      expect(at(`${g90}G91\nX1\nG80`, dialect)).toEqual([]);
+  });
+
   it('reads MSG after an N word, clears on a bare MSG, and knows MSG_W/MSG_SW', () => {
     const steps = run('N10 MSG Load Material\nN30 MSG\nMSG_W to phone\nMSG_SW both', masso).steps;
     expect(steps).toEqual([

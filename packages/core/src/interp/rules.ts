@@ -119,7 +119,9 @@ export interface InterpreterRules {
    * A canned cycle under G91 that reuses an R given under G90. LinuxCNC keeps the number
    * and reads it in the mode of the line that reuses it, so it's then a distance from
    * where the run began (interp_cycles.cc: `cycle_r`, `r = r_number + old_cc`).
-   * `untested`: not known for this controller, so a units conversion refuses it.
+   * `untested`: not known for this controller, so a units conversion refuses it, and the
+   * interpreter, which does as LinuxCNC does, warns (for a kept Z too, and for either
+   * reused under G90 after G91).
    */
   readonly cycleRAcrossModes: 'same-number' | 'untested';
   /**
