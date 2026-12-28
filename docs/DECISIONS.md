@@ -565,6 +565,17 @@ the source retracts to the clearance plane.
 - **G84–G89** are recognised and reported as not implemented. LinuxCNC has them; Masso
   doesn't.
 
+- **G20/G21 inside a run of cycles** (amended 2026-12-28). LinuxCNC 2.9 rescales the
+  position and the offsets on a units change (`interp_convert.cc`, `convert_length_units`),
+  but not what the run keeps: the level where it began (`cycle_il`), Z (`cycle_cc`), R
+  (`cycle_r`) and Q (`cycle_q`), which `interp_cycles.cc` then reads in the new units.
+  That is from its source, not a run; what Masso does isn't known.
+  - The preview draws those heights unchanged, and warns on every such cycle line
+    (`SEMANTIC_CYCLE_UNITS_CHANGED`).
+  - The units conversion (ADR-0034) refuses the program on every controller: in one unit,
+    it would move differently from the original. G80 before the change, and the whole
+    cycle again after it, converts.
+
 LinuxCNC's two worked G81 examples (absolute, and incremental with L3) are tests,
 checked move for move against its documentation.
 

@@ -1159,10 +1159,14 @@ describe('units: where a G91 run of canned cycles began (deferred from the revie
     expect(codes(p)).toContain('TRANSFORM_UNSUPPORTED_CODE');
   });
 
-  it('G20/G21 changing inside runs converts, K=100, both ways (a line already in the target units keeps its own R)', () => {
-    // Each run's second line is in the other units, so converting one way it is already
-    // in the target's and is left as written: its R must still be the run's last R.
-    const mixed = (seed: number, from: 'mm' | 'inch', retract: 'G98' | 'G99') => {
+  // LinuxCNC 2.9 rescales the position on G20/G21, but not what a run of cycles keeps
+  // (interp_convert.cc convert_length_units; interp_cycles.cc cycle_il, cycle_cc, cycle_r,
+  // cycle_q). So the run goes on at other heights, and a program in one unit can't match it.
+  const inOtherUnits = 'continues a run that began in other units';
+  const dialects = [LINUXCNC, MASSO_G3, GENERIC];
+
+  it('G20/G21 changing inside runs is refused, K=100, both ways, on every controller', () => {
+    const mixed = (seed: number, from: 'mm' | 'inch', retract: 'G98' | 'G99', g80 = '') => {
       const r = rng(seed);
       const mm = from === 'mm';
       const [own, other] = mm ? ['G21', 'G20'] : ['G20', 'G21'];
@@ -1170,26 +1174,63 @@ describe('units: where a G91 run of canned cycles began (deferred from the revie
       let src = `${own} G90 G17 G94\nG0 X0 Y0 Z${mm ? 200 : 8}\nG1 F${mm ? 100 : 4}\nG91 ${retract}\n`;
       for (let i = 0; i < 100; i++) {
         const [r1, r2, z] = [0.01 + r() * 2, 0.01 + r() * 2, 3 + r() * 2];
-        src += `G81 X0 Z-${len(z, mm)} R${len(r1, mm)}\n${other}\nX0 R${len(r2, !mm)}\n${own}\nG80\nG1 Z-${len(r() * 0.5, mm)}\n`;
+        const next = g80 ? `G81 X0 Z-${len(z, !mm)}` : 'X0';
+        src += `G81 X0 Z-${len(z, mm)} R${len(r1, mm)}\n${g80}${other}\n${next} R${len(r2, !mm)}\nG80\n${own}\nG1 Z-${len(r() * 0.5, mm)}\n`;
       }
       return `${src}G90\nM2\n`;
     };
     for (const from of ['mm', 'inch'] as const)
       for (const retract of ['G99', 'G98'] as const)
-        for (let seed = 1; seed <= 10; seed++) {
-          const src = mixed(seed, from, retract);
-          const r = u(src, from === 'mm' ? 'inch' : 'mm', from, LINUXCNC);
+        for (let seed = 1; seed <= 5; seed++) {
+          const to = from === 'mm' ? 'inch' : 'mm';
+          for (const dialect of dialects) {
+            const r = u(mixed(seed, from, retract), to, from, dialect);
+            expect(r.ok, `${dialect.id} ${from} ${retract} seed ${seed}`).toBe(false);
+            expect(r.diagnostics.filter((d) => d.message.includes(inOtherUnits))).toHaveLength(100);
+          }
+          // As the message says to write it: G80 before the change, the whole cycle after.
+          const src = mixed(seed, from, retract, 'G80\n');
+          const r = u(src, to, from, LINUXCNC);
           expect(r.ok, `${from} ${retract} seed ${seed}: ${r.diagnostics[0]?.message}`).toBe(true);
           expect(worst(src, r.text, LINUXCNC)).toBeLessThan(0.002);
         }
   });
 
-  it('G20/G21 changing inside a run is converted from each line’s own units, or refused, never wrong', () => {
-    const src =
-      'G21 G90 G17 G94\nG0 X0 Y0 Z40\nG1 F100\nG91 G99 G81 X0 Z-1 R0.7371\nG20\nX0 R0.0201\nG21\nG80\nG90\nM2';
-    const r = u(src, 'inch', 'mm', LINUXCNC);
-    if (r.ok) expect(worst(src, r.text, LINUXCNC)).toBeLessThan(0.002);
-    else expect(codes(r)).toContain('TRANSFORM_CONTROL_FLOW');
+  it('G20/G21 changing inside a run is refused for G90 cycles too, and only where the run goes on', () => {
+    const src = (between: string, next: string) =>
+      `G21 G90 G17 G94\nG0 X0 Y0 Z40\nG1 F100\nG98 G81 X0 Y0 Z37 R39.37\n${between}\n${next}\nG80\nG21\nM2`;
+    const whole = 'G81 X1 Y0 Z1.45 R1.55';
+    for (const dialect of dialects) {
+      // The whole cycle again isn't enough under G98: it goes back to the level kept.
+      for (const between of [
+        'G20',
+        'G20\n(comment)\nG4 P1',
+        'G80\nG21\nG81 X0 Y0 Z37 R39.37\nG20',
+      ]) {
+        const r = u(src(between, whole), 'inch', 'mm', dialect);
+        expect(r.ok, `${dialect.id} ${between}`).toBe(false);
+        expect(r.diagnostics.some((d) => d.message.includes(inOtherUnits))).toBe(true);
+      }
+      for (const [between, next] of [
+        ['G80\nG20', whole],
+        ['G0 X0\nG20', whole],
+        // There and back: no cycle ran in between, so every number is read as it was given.
+        ['G20\nG21', 'X1'],
+      ] as const) {
+        const r = u(src(between, next), 'inch', 'mm', dialect);
+        expect(r.ok, `${dialect.id} ${between}: ${r.diagnostics[0]?.message}`).toBe(true);
+      }
+    }
+  });
+
+  it('a G80 that may not run does not end the run for a units change', () => {
+    const src = (g80: string) =>
+      `G21 G90 G17 G94\nG0 X0 Y0 Z40\nG1 F100\nG98 G81 X0 Y0 Z37 R39.37\n${g80}\nG20\nG81 X1 Y0 Z1.45 R1.55\nG80\nG21\nM30`;
+    const refused = (s: string, d: Dialect) =>
+      u(s, 'inch', 'mm', d).diagnostics.some((x) => x.message.includes(inOtherUnits));
+    expect(refused(src('/G80'), LINUXCNC)).toBe(true);
+    expect(refused(src('/G80'), MASSO_G3)).toBe(false); // it runs "/" lines
+    expect(refused(src(`${RANGE}\nG80`), MASSO_G3)).toBe(true);
   });
 
   it('a repeat count: R counts once, X and Y each time (L steps in LinuxCNC, K does not in Masso)', () => {
