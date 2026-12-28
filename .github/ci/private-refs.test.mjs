@@ -171,6 +171,8 @@ test('reads many numbers on a line in linear time', () => {
     ['github.com/a/../'.repeat(many), false],
     ['github.com:443'.repeat(many), false],
     ['&#46;%2e\\'.repeat(many), false],
+    ['%2e'.repeat(many), false],
+    ['%ff'.repeat(many), false],
   ]) {
     const t0 = performance.now();
     assert.equal(leaks(line), leak, line.slice(0, 40));
@@ -209,7 +211,20 @@ test('reads a link as a browser resolves it', () => {
     `https://github%2Ecom/${ORG}/private-thing`,
     `https://GitHub.com/${ORG.toUpperCase()}%2Fprivate-thing`,
     `https://\uff47ithub\u3002com/${ORG}/private-thing`,
+    // Characters a host drops: as they are, as a reference, and percent-encoded.
     `https://git\u00adhub.com/${ORG}/private-thing`,
+    `https://git\u034fhub.com/${ORG}/private-thing`,
+    `https://git\ufe0fhub.com/${ORG}/private-thing`,
+    `https://git\u{e0100}hub.com/${ORG}/private-thing`,
+    `https://git&#847;hub.com/${ORG}/private-thing`,
+    `https://git%C2%ADhub.com/${ORG}/private-thing`,
+    `https://%EF%BD%87ithub.com/${ORG}/private-thing`,
+    // Bytes that aren't UTF-8 beside encoded ASCII: the ASCII is still read.
+    `https://github.com/%FF%2F${ORG}%2Fprivate-thing`,
+    // Only the end of a name is cut: these are other repositories, or no name at all.
+    `https://github.com/${ORG}/${own}-notes`,
+    `https://github.com/${ORG}/${own}.notes**`,
+    `https://github.com:443/${ORG}/**private-thing**`,
     `https://api.github.com/repos/${ORG}/private-thing`,
     `https://raw.githubusercontent.com:443/${ORG}/private-thing/main/x`,
     `ssh://git@github.com:22/${ORG}/private-thing.git`,
@@ -224,6 +239,11 @@ test('reads a link as a browser resolves it', () => {
     `https://github.com/${W}/${own}/blob/main/README.md?plain=1#L3`,
     `git clone https://github.com:443/${ORG}/${own}.git`,
     `https://github.com/other/../${ORG}/${own}`,
+    // ...with Markdown, or the end of a sentence, right after it.
+    `**https://github.com/${ORG}/${own}**`,
+    `| https://github.com:443/${ORG}/${own}| next cell`,
+    `see https://github.com/${ORG}/${own}.`,
+    `see https://github.com:443/${ORG}/${own}; then`,
     // The organisation's page, and other owners' links.
     `https://github.com/${ORG}`,
     `https://github.com:443/LinuxCNC/linuxcnc/blob/2.9/src/emc/rs274ngc/interp_cycles.cc`,

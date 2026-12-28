@@ -106,11 +106,31 @@ function outsideOwner(url) {
   return owner === 'woodpatchau' ? undefined : owner;
 }
 
+/** Whether a repository name, as a link gives it, is anything but this repository's. */
+function privateRepo(name) {
+  // A name ends at the first character GitHub doesn't allow in one (Markdown's ** or |
+  // after a link, say), and punctuation that ends a sentence isn't part of it.
+  const end = name.toLowerCase().search(/[^a-z0-9._-]/);
+  const repo = (end < 0 ? name : name.slice(0, end)).toLowerCase().replace(/\.+$/, '');
+  return repo.replace(/\.git$/, '') !== OWN_REPO;
+}
+
+/** A run of percent-encoded bytes, decoded: as UTF-8, or if it isn't, its ASCII only. */
+function percentDecoded(run) {
+  try {
+    return decodeURIComponent(run);
+  } catch {
+    return run.replace(/%([0-7][0-9a-f])/gi, (_, hex) =>
+      String.fromCharCode(Number.parseInt(hex, 16)),
+    );
+  }
+}
+
 /**
  * The text as a browser would read its URLs, for the link rules only: character
  * references decoded, then percent-encoding, "\\" as "/", compatibility forms (a
- * fullwidth letter or dot) as the plain ones, and what a URL drops (tabs, and invisible
- * characters in a host) dropped. It can only add refusals: the text as written is
+ * fullwidth letter or dot) as the plain ones, and what a URL drops (tabs, and every
+ * character Unicode calls ignorable, which a host drops) dropped. It can only add refusals: the text as written is
  * checked too.
  */
 function resolved(text) {
@@ -120,10 +140,10 @@ function resolved(text) {
       const code = dec !== undefined ? Number(dec) : Number.parseInt(hex, 16);
       return code <= 0x10ffff ? String.fromCodePoint(code) : all;
     })
-    .replace(/%([0-7][0-9a-f])/gi, (_, hex) => String.fromCharCode(Number.parseInt(hex, 16)))
+    .replace(/(?:%[0-9a-f]{2})+/gi, percentDecoded)
     .normalize('NFKC')
     .replace(/\u3002/g, '.')
-    .replace(/[\t\r\n\u00ad\u200b-\u200d\u2060\ufeff]/g, '')
+    .replace(/[\t\r\n\p{Default_Ignorable_Code_Point}]/gu, '')
     .replace(/\\/g, '/');
 }
 
@@ -137,15 +157,13 @@ function privatePath(path) {
   // The owner is usually first, but not on every host (api.github.com/repos/o/r).
   const at = parts.indexOf(ORG);
   const repo = at < 0 ? undefined : parts[at + 1];
-  // Punctuation that ends a sentence isn't part of the name.
-  return repo !== undefined && repo.replace(/[.;:!]+$/, '').replace(/\.git$/, '') !== OWN_REPO;
+  return repo !== undefined && privateRepo(repo);
 }
 
 /** Whether a line has a link to private work, by its organisation or its number. */
 function privateLink(text) {
-  for (const m of text.matchAll(ORG_LINK))
-    if ((m[1] ?? '').toLowerCase().replace(/\.git$/, '') !== OWN_REPO) return true;
-  for (const m of text.matchAll(ORG_RAW)) if ((m[1] ?? '').toLowerCase() !== OWN_REPO) return true;
+  for (const m of text.matchAll(ORG_LINK)) if (privateRepo(m[1] ?? '')) return true;
+  for (const m of text.matchAll(ORG_RAW)) if (privateRepo(m[1] ?? '')) return true;
   // The whole URL before each match, however deep its path (Dependabot links
   // github.com/o/r/tree/HEAD/packages/p/issues/N). One pass over the line finds where
   // each URL starts, so a long line costs linear time.
