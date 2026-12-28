@@ -160,6 +160,81 @@ test('reads lines that keep almost matching in linear time', () => {
   assert.ok(performance.now() - t0 < 2000, `took ${performance.now() - t0} ms`);
 });
 
+test('reads many numbers on a line in linear time', () => {
+  const many = 20_000;
+  for (const [line, leak] of [
+    [`${H}5221 `.repeat(many) + 'G1', false],
+    [`${H}1=${H}5221 `.repeat(many), false],
+    [`LinuxCNC ${H}1528 `.repeat(many), false],
+    [`G1 [${H}5221 ${' '.repeat(300)}`.repeat(1000), false],
+    // Hosts, paths and references: the resolved form is read once too.
+    ['github.com/a/../'.repeat(many), false],
+    ['github.com:443'.repeat(many), false],
+    ['&#46;%2e\\'.repeat(many), false],
+  ]) {
+    const t0 = performance.now();
+    assert.equal(leaks(line), leak, line.slice(0, 40));
+    const took = performance.now() - t0;
+    assert.ok(took < 1000, `${line.slice(0, 40)}: took ${took} ms`);
+  }
+});
+
+test('reads a link as a browser resolves it', () => {
+  // Apart from its first letter, so that no line here spells the link it tests.
+  const rest = ORG.slice(1);
+  const W = `%57${rest}`;
+  const own = 'woodpatch-gcode-toolkit';
+  for (const line of [
+    `https://github.com/other/../${ORG}/private-thing`,
+    `https://github.com/./${ORG}/private-thing`,
+    `https://github.com/other/%2e%2E/${ORG}/private-thing`,
+    `https://github.com/other/&#46;&period;/${ORG}/private-thing`,
+    `https://github.com/${ORG}/${own}/../private-thing`,
+    `https://github.com:443/${ORG}/private-thing`,
+    `https://github.com:/${ORG}/private-thing`,
+    `https://github.com./${ORG}/private-thing`,
+    `https://github.com.:443/${ORG}/private-thing`,
+    `https://github.com//${ORG}/private-thing`,
+    `https://github.com/${ORG}//private-thing`,
+    `https:\\\\github.com\\${ORG}\\private-thing`,
+    `https:\\\\github.com\\${ORG}\\private-thing\\issues\\` + '99901',
+    `somewhere\\issues\\` + '99901',
+    `https://github.com/${W}/private-thing`,
+    `https://github.com/&#87;${rest}/private-thing`,
+    `https://github.com/&#x57;${rest}/private-thing`,
+    `https://github.com/&#0087${rest}/private-thing`,
+    `https://github.com/&#${'0'.repeat(20)}87;${rest}/private-thing`,
+    `https://github.com/&#37;57${rest}/private-thing`,
+    `https://github.com&sol;${ORG}&sol;private-thing`,
+    `https://github%2Ecom/${ORG}/private-thing`,
+    `https://GitHub.com/${ORG.toUpperCase()}%2Fprivate-thing`,
+    `https://\uff47ithub\u3002com/${ORG}/private-thing`,
+    `https://git\u00adhub.com/${ORG}/private-thing`,
+    `https://api.github.com/repos/${ORG}/private-thing`,
+    `https://raw.githubusercontent.com:443/${ORG}/private-thing/main/x`,
+    `ssh://git@github.com:22/${ORG}/private-thing.git`,
+    `<a href="https://github.com:443/${ORG}/private-thing">x</a>`,
+  ])
+    assert.equal(leaks(line), true, line);
+  for (const line of [
+    // This repository, however it's spelled.
+    `https://github.com:443/${ORG}/${own}/pull/12`,
+    `https://github.com./${ORG}/${own}.`,
+    `https:\\\\github.com\\${ORG}\\${own}\\pull\\12`,
+    `https://github.com/${W}/${own}/blob/main/README.md?plain=1#L3`,
+    `git clone https://github.com:443/${ORG}/${own}.git`,
+    `https://github.com/other/../${ORG}/${own}`,
+    // The organisation's page, and other owners' links.
+    `https://github.com/${ORG}`,
+    `https://github.com:443/LinuxCNC/linuxcnc/blob/2.9/src/emc/rs274ngc/interp_cycles.cc`,
+    'https://github.com/a/b/../c?x=%20&amp;y=1',
+    // Not URLs: escapes, percentages and backslashes in code.
+    String.raw`/^\s*(\d+)%$/ && 'a\\b' && "&amp;" && '50%'`,
+    String.raw`packages\core\src\index.ts at 100%25`,
+  ])
+    assert.equal(leaks(line), false, line);
+});
+
 test('reads a long line in linear time', () => {
   const link = `<a href="https://redirect.github.com/vitejs/vite${ISSUES}23654">${H}23654</a> `;
   const line = link.repeat(2000) + 'x'.repeat(100_000);
