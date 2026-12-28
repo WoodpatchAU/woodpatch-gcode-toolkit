@@ -116,6 +116,13 @@ export interface InterpreterRules {
    */
   readonly cycleSwitch: 'allowed' | 'warn';
   /**
+   * A canned cycle under G91 that reuses an R given under G90. LinuxCNC keeps the number
+   * and reads it in the mode of the line that reuses it, so it's then a distance from
+   * where the run began (interp_cycles.cc: `cycle_r`, `r = r_number + old_cc`).
+   * `untested`: not known for this controller, so a units conversion refuses it.
+   */
+  readonly cycleRAcrossModes: 'same-number' | 'untested';
+  /**
    * G10 forms (parcel 2e-2, ADR-0024). `linuxcnc`: L2 sets an offset; L20 sets the
    * offset that makes the current position read the given value. `masso`: L2 sets an
    * offset; L2.1 sets it to the ACTIVE offset plus the value; L20 and L20.1 do the
@@ -194,6 +201,7 @@ export const LINUXCNC_INTERPRETER_RULES: InterpreterRules = Object.freeze({
   missingFeed: 'error',
   afterG80: 'error',
   cycleSwitch: 'allowed',
+  cycleRAcrossModes: 'same-number',
   g10: 'linuxcnc',
   homing: 'linuxcnc',
   m66: 'io',

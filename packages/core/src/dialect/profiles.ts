@@ -120,6 +120,8 @@ export const MASSO_G3: Dialect = Object.freeze({
     afterG80: 'rapid',
     // Docs (G73/G82/G83): "the previous canned cycle must be cancelled using G80".
     cycleSwitch: 'warn',
+    // Not in the docs, and not yet tested on the machine.
+    cycleRAcrossModes: 'untested',
     // Docs ("G10"): L2.1, and L20/L20.1 for the extended offsets G54.1 P1-P100.
     g10: 'masso',
     // Docs ("G28", "G30", v5.13): machine home / parking position, Z first.

@@ -454,8 +454,11 @@ export function convertUnits(
   let plane = 17;
   /** A cycle line of the open run may not run ("/" or an M66 range). */
   let seriesSkippable = false;
-  /** The open run's last G91 R: whether it's above the start, and the carry it ends with. */
-  let stickyR: { above: boolean; endCarry: number } | null = null;
+  /**
+   * The open run's last R, as a G91 cycle reads it: whether it's above the start, and the
+   * carry it ends with. One given under G90 also keeps the units it was given in.
+   */
+  let stickyR: { above: boolean; endCarry: number; g90Units?: Units } | null = null;
   // Two carry chains: lines that always run, and block-deletable ones (see skippable).
   const carries: [Record<Axis, number>, Record<Axis, number>] = [
     { X: 0, Y: 0, Z: 0 },
@@ -755,6 +758,8 @@ export function convertUnits(
         // Already in the target's units, so written as it is, with no rounding: still the
         // run's last R, ending where the run began plus exactly R.
         if (fromSeries) stickyR = { above: w.value.value > 0, endCarry: seriesCarry };
+        else if (L === 'R' && cycleRuns)
+          stickyR = { above: w.value.value > 0, endCarry: seriesCarry, g90Units: units };
         continue;
       }
       const src = line.text.slice(w.value.span.start, w.value.span.end);
@@ -820,6 +825,14 @@ export function convertUnits(
           above: w.value.value > 0,
           endCarry: seriesCarry + exact - Number(text),
         };
+      // An R given under G90 is written as it rounds. A later G91 cycle that reuses it reads
+      // the same number as a distance from where the run began, and this rounding with it.
+      else if (L === 'R' && cycleRuns)
+        stickyR = {
+          above: w.value.value > 0,
+          endCarry: seriesCarry + exact - Number(text),
+          g90Units: units,
+        };
       if (text !== src) {
         edits.push({ span: w.value.span, text });
         changed = true;
@@ -829,11 +842,29 @@ export function convertUnits(
       // A G91 cycle ends at the R level (G99, or G98 with R above the start) or back at
       // the level where the run began: the carry is what that level was left with.
       const hasR = words.some((w) => w.letter === 'R');
-      if (!hasR && stickyR === null)
+      // The R it reuses, if that was given under G90: known only where the controller is
+      // known to keep the number, the units are the ones it was given in, and the text
+      // says which R ran last.
+      const g90Units = hasR ? undefined : stickyR?.g90Units;
+      const unknownR =
+        stickyR === null
+          ? 'its R is not known from the text'
+          : g90Units === undefined
+            ? null
+            : dialect.interpreter.cycleRAcrossModes === 'untested'
+              ? "what this controller does with it isn't known"
+              : g90Units !== units
+                ? 'the units changed after it was given'
+                : flow
+                  ? 'with subroutines or loops, which R ran last depends on the run'
+                  : seriesSkippable
+                    ? 'a cycle line of that run may not run (block delete or an M66 range), so which R it reuses depends on the switch or the input'
+                    : null;
+      if (!hasR && unknownR !== null)
         error(
           n,
           'TRANSFORM_UNSUPPORTED_WORD',
-          "This G91 canned cycle reuses an R that was given under G90, so where it ends can't be told from the text. Refusing",
+          `This G91 canned cycle reuses an R that was given under G90, and ${unknownR}. Refusing`,
         );
       else {
         const end =
@@ -855,7 +886,6 @@ export function convertUnits(
     // run; a cycle line opens or continues it; any other line leaves it (ADR-0020).
     if (cycleRuns) seriesOpen = true;
     else if (motion === null || !CYCLES.has(motion)) seriesOpen = false;
-    if (cycleRuns && absolute && words.some((w) => w.letter === 'R')) stickyR = null;
     if (changed) converted++;
     lines.push(edits.length ? editLine(line, edits) : line);
   }

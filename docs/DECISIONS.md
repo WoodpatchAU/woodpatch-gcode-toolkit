@@ -2018,6 +2018,17 @@ tenth review.
   cycle follows. An arc's R, a G90 cycle's R with no G91 cycle after it, and a motion code
   before any run now convert. With subprograms or loops the text can't tell which run is
   open, so the file-wide rule stays there.
+
+**Amended 2026-12-29: a G91 cycle that reuses an R given under G90.** Refused until now.
+
+- **LinuxCNC keeps the number** (`interp_cycles.cc`: `cycle_r`, then `r = r_number +
+old_cc` under G91), so the R given as a height is reused as a distance from where the run
+  began. It converts, and its rounding is carried as a G91 R's is.
+- **Whether a controller does that is a dialect rule,** `cycleRAcrossModes`. Masso's docs
+  don't say and it hasn't been tested there, so on Masso it's still refused.
+- **Still refused everywhere:** when the units changed after that R was given; when a cycle
+  line of the run may not run; and with subroutines or loops, where the text can't say
+  which R ran last.
 - **Measured:** 200 programs with a restated G91 R inside each run (random R, K=100, both
   directions, G98 and G99): 61 were refused before, and the worst accepted was 1.94 µm;
   now none are refused, and the worst is 1.0 µm.

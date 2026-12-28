@@ -1266,13 +1266,75 @@ describe('units: where a G91 run of canned cycles began (deferred from the revie
     expect(r.diagnostics.some((d) => d.message.includes('new run of canned cycles'))).toBe(true);
   });
 
-  it('a G91 cycle that reuses an R given under G90 is refused', () => {
-    const src =
-      'G21 G90 G17 G94\nG0 X0 Y0 Z40\nG1 F100\nG99 G81 X0 Y0 Z37 R39.4637\nG91 X0 Z-1\nG80\nG90\nM2';
-    const r = u(src, 'inch', 'mm', LINUXCNC);
-    expect(r.ok).toBe(false);
-    expect(
-      r.diagnostics.some((d) => d.message.includes('reuses an R that was given under G90')),
-    ).toBe(true);
+  // LinuxCNC keeps the R's number across G90 and G91 (interp_cycles.cc convert_cycle:
+  // `block->r_number = settings->cycle_r`; convert_cycle_xy, under G91:
+  // `r = (block->r_number + old_cc)`), so an R given under G90 is reused as a distance from
+  // where the run began.
+  const reused = 'reuses an R that was given under G90';
+  const g90R = (between = '', first = 'G99 G81 X0 Y0 Z37 R39.4637') =>
+    `G21 G90 G17 G94\nG0 X0 Y0 Z40\nG1 F100\n${first}\nG91\n${between}X1 Z-1\nX1.0007 Z-1\nG80\nG1 Z-0.7371\nG90\nM2`;
+
+  it('a G91 cycle that reuses an R given under G90 ends that R above where the run began (LinuxCNC)', () => {
+    const at = (retract: 'G98' | 'G99') => {
+      const src = g90R('', `${retract} G81 X0 Y0 Z37 R39.4637`);
+      const steps = interpret(parse(src), { dialect: LINUXCNC }).steps;
+      // Under both: G99 ends at R, and G98 at the higher of R and the start.
+      expect(ends(steps).some((p) => Math.abs(p.Z - (40 + 39.4637 - 1)) < 1e-9)).toBe(true);
+      for (const [to, from] of [
+        ['inch', 'mm'],
+        ['mm', 'mm'],
+      ] as const) {
+        const r = u(src, to, from, LINUXCNC);
+        expect(r.ok, r.diagnostics[0]?.message).toBe(true);
+        expect(worst(src, r.text, LINUXCNC)).toBeLessThan(0.002);
+      }
+      const inch = u(src, 'inch', 'mm', LINUXCNC).text;
+      const back = u(inch, 'mm', 'inch', LINUXCNC);
+      expect(back.ok, back.diagnostics[0]?.message).toBe(true);
+      expect(worst(inch, back.text, LINUXCNC)).toBeLessThan(0.002);
+    };
+    at('G99');
+    at('G98');
+  });
+
+  it('its rounding is carried, both ways, within 2 µm (random R, K=30)', () => {
+    for (const from of ['mm', 'inch'] as const)
+      for (const retract of ['G99', 'G98'] as const)
+        for (let seed = 1; seed <= 10; seed++) {
+          const r = rng(seed);
+          const mm = from === 'mm';
+          const v = (lo: number, hi: number) => {
+            const x = lo + r() * (hi - lo);
+            return mm ? x.toFixed(3) : (x / 25.4).toFixed(4);
+          };
+          let src = `${mm ? 'G21' : 'G20'} G90 G17 G94\nG0 X0 Y0 Z${mm ? 40 : 1.6}\nG1 F${mm ? 100 : 4}\n${retract}\n`;
+          for (let i = 0; i < 30; i++) {
+            const R = v(0.01, 2);
+            src += `G90 G81 X0 Z-${v(1, 2)} R${R}\nG91 X0 Z-${v(3, 4)}\nX0\nG80\nG1 Z-${R}\nG1 Z-${v(0.01, 0.5)}\n`;
+          }
+          src += 'G90\nM2\n';
+          const out = u(src, mm ? 'inch' : 'mm', from, LINUXCNC);
+          expect(out.ok, `${from} ${retract} ${seed}: ${out.diagnostics[0]?.message}`).toBe(true);
+          expect(worst(src, out.text, LINUXCNC)).toBeLessThan(0.002);
+        }
+  });
+
+  it('a G91 cycle that reuses an R given under G90 is refused where what it reads is not known', () => {
+    const refuses = (src: string, why: string, dialect: Dialect = LINUXCNC) => {
+      const r = u(src, 'inch', 'mm', dialect);
+      expect(r.ok, why).toBe(false);
+      expect(
+        r.diagnostics.some((d) => d.message.includes(reused) && d.message.includes(why)),
+        r.diagnostics.map((d) => d.message).join('\n'),
+      ).toBe(true);
+    };
+    // Masso: not in its docs, not tested on the machine.
+    refuses(g90R(), "isn't known", MASSO_G3);
+    refuses(g90R('G20\n'), 'the units changed');
+    // Two cycle lines that may not run: which R was last depends on the switch.
+    refuses(g90R('G90\n/X0 Y0 R38.1\nG91\n'), 'may not run');
+    refuses(g90R().replace('G0 X0', 'o1 repeat [1]\nG4 P0\no1 endrepeat\nG0 X0'), 'loops');
+    // One given again under G91 is that line's own, on every controller.
+    expect(u(g90R('X0 Z-1 R0.5113\n'), 'inch', 'mm', MASSO_G3).ok).toBe(true);
   });
 });
