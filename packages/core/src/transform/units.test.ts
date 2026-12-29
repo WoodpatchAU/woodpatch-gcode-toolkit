@@ -1360,6 +1360,46 @@ describe('units: where a G91 run of canned cycles began (deferred from the revie
         }
   });
 
+  it('a G90 cycle under G98 keeps the rounding of the level it goes back to', () => {
+    const start = 'G21 G90 G17 G94\nG0 X0 Y0 Z40\nG1 F100\n';
+    const converts = (body: string, dialect: Dialect, blockDelete: boolean) => {
+      const src = `${start}${body}G90\nM2`;
+      const r = u(src, 'inch', 'mm', dialect);
+      expect(r.ok, r.diagnostics[0]?.message).toBe(true);
+      const at = (text: string) =>
+        interpret(parse(text), { dialect, blockDelete }).state.position.Z;
+      // Within what one written step rounds, however many cycles there are.
+      expect(Math.abs(at(src) - at(r.text))).toBeLessThan(0.0005);
+    };
+    const drill = 'G90 G98 G81 X1 Z-1 R1\nG80\n';
+    for (const dialect of [LINUXCNC, MASSO_G3]) {
+      // A G91 move down before each cycle: its rounding is still there after it.
+      converts(`G91 G1 Z-0.04\n${drill}`.repeat(100), dialect, false);
+      // The same on lines that may not run, whichever way the switch is.
+      for (const on of [true, false])
+        converts(`/G91 G1 Z-0.04\nG90\n${drill}G91 G1 Z-0.01\n`.repeat(40), dialect, on);
+    }
+    // The last G91 move is Z-0.00158 where the first one's rounding still counts, and
+    // Z-0.00157, as that one was, where it doesn't.
+    const last = (body: string) => {
+      const r = u(`${start}${body}\nG90\nM2`, 'inch', 'mm', LINUXCNC);
+      expect(r.ok, r.diagnostics[0]?.message).toBe(true);
+      return r.text.split('\n').at(-3);
+    };
+    const move = 'G91 G1\nZ-0.04\n';
+    expect(last(`${move}${drill}G91 G1\nZ-0.04`)).toBe('Z-0.00158');
+    // Under G99 it ends at R, which is written as it rounds.
+    expect(last(`${move}G90 G99 G81 X1 Z-1 R20\nG80\nG91 G1\nZ-0.04`)).toBe('Z-0.00157');
+    // In G18 the cycle runs along Y, and its Z is where it goes.
+    expect(last(`${move}G90 G18 G98 G81 X1 Y-1 Z5 R1\nG80\nG17\nG91 G1\nZ-0.04`)).toBe('Z-0.00157');
+    // A cycle line that may not run leaves the rounding of the lines that always do.
+    expect(last(`${move}G90 G98 G81 X1 Z-1 R1\n/X2 Z-1\nG80\nG91 G1\n/Z-0.04`)).toBe('/Z-0.00157');
+    // Where one opened the run, that level's rounding isn't theirs either.
+    expect(
+      last(`G91 G1\n/Z-0.04\nG90 G98\n/G81 X1 Z-1 R1\nG81 X2 Z-1 R1\nG80\nG91 G1\nZ-0.04`),
+    ).toBe('Z-0.00157');
+  });
+
   it('a G91 cycle that reuses an R given under G90 is refused where what it reads is not known', () => {
     const refuses = (src: string, why: string, dialect: Dialect = LINUXCNC) => {
       const r = u(src, 'inch', 'mm', dialect);
