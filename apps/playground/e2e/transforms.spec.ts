@@ -52,6 +52,34 @@ test('a move is applied, undone and redone, and listed in the recipe', async ({ 
   expect(problems).toEqual([]);
 });
 
+test('the transforms are fetched when the first one runs, not with the page', async ({ page }) => {
+  const problems = watch(page);
+  const running = () => page.workers().filter((w) => w.url().includes('transformWorker')).length;
+  await openPart(page);
+  expect(page.workers().length).toBeGreaterThan(0); // the reader's
+  expect(running()).toBe(0);
+  await move(page, '5');
+  await expect(code(page)).toContainText('G1 X15 Y5 F300');
+  expect(running()).toBe(1);
+  await move(page, '5');
+  await expect(code(page)).toContainText('G1 X20 Y5 F300');
+  expect(running()).toBe(1); // the same one again
+  expect(problems).toEqual([]);
+});
+
+test("a transform whose script can't be fetched says so, and the next try works", async ({
+  page,
+}) => {
+  await openPart(page);
+  await page.route('**/transformWorker*', (route) => route.abort());
+  await move(page, '5');
+  await expect(said(page)).toContainText('Transform failed');
+  await expect(code(page)).toContainText('G1 X10 Y5 F300');
+  await page.unroute('**/transformWorker*');
+  await move(page, '5');
+  await expect(code(page)).toContainText('G1 X15 Y5 F300');
+});
+
 test('the original is drawn behind the result, and can be hidden', async ({ page }) => {
   const problems = watch(page);
   await openPart(page);

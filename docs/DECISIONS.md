@@ -2288,6 +2288,10 @@ whole feature can't slip in unnoticed. **At 55 kB, the transforms move to a work
 of their own**, loaded when the transform panel is first used and with its own budget.
 The budget isn't raised again.
 
+**Done, 2026-12-29**, at 52.2 kB: the transforms have a worker script of their own
+(ADR-0038's amendment of that date). The budgets are now 35 kB for the reader and 55 kB
+for the transforms.
+
 ## ADR-0038: The playground's transform panel
 
 **Status:** Accepted, 2026-09-28. Parcel 4e-1.
@@ -2304,6 +2308,14 @@ and arc-to-line controls follow when their core parcels merge (4e-2).
   26.6 → 31.7 kB, page 259.1 → 262.4 kB gzipped, of 40 and 300). The page runs three
   instances: the loader, the transforms, and the original's loader. A long transform
   never holds up reading the program. It is stopped after two minutes.
+  **Amended 2026-12-29: two worker scripts.** One reads programs; the other transforms,
+  and is fetched when the first transform runs. The one script had grown from 31.7 to
+  52.2 kB, all of it downloaded to show a program. Now that takes 30.9 kB, and a first
+  transform fetches 47.2 kB more, with its own copy of the core. A chunk loaded by the
+  one script would avoid the copy only if the core were built in pieces: it ships as one
+  module, which a bundler can't split between chunks. If the script can't be fetched, the
+  panel says that the transform failed, nothing changes, and the next try fetches it
+  again.
 - **The history means "these ops, applied to the original, give the text on
   screen".** That's the recipe, and a test checks it against the core. An edit by
   hand therefore starts the history again, with the edited text as the new original:
