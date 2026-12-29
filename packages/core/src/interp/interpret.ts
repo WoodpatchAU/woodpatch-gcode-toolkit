@@ -200,6 +200,9 @@ class Interpreter {
   private cycleQ: number | null = null;
   private cycleP: number | null = null;
   private cycleZ: number | null = null;
+  /** The distance mode (G90/G91) the kept R and Z were given in: see the warning in `cycle`. */
+  private cycleRMode: ModalState['distance'] = 'absolute';
+  private cycleZMode: ModalState['distance'] = 'absolute';
   /** The level (machine Z) when the current run of canned cycles began; G98 returns here. */
   private cycleInitial: number | null = null;
   /** What was known of the initial level's Z when it was set (the travel check). */
@@ -2068,6 +2071,26 @@ class Interpreter {
       );
     let initial = this.cycleInitial;
     const incremental = this.distance === 'incremental';
+    // A number kept from the other distance mode is read in this one, as LinuxCNC does
+    // (rules.ts, cycleRAcrossModes). Where the controller isn't known to, that's a guess.
+    const rMode = rw ? this.distance : this.cycleRMode;
+    const zMode = zw ? this.distance : this.cycleZMode;
+    if (
+      this.behaviour.cycleRAcrossModes !== 'same-number' &&
+      (rMode !== this.distance || zMode !== this.distance)
+    ) {
+      const kept = [
+        ...(rMode !== this.distance ? ['R'] : []),
+        ...(zMode !== this.distance ? ['Z'] : []),
+      ].join(' and ');
+      const [now, then] = incremental ? ['G91', 'G90'] : ['G90', 'G91'];
+      this.report(
+        n,
+        'warning',
+        'SEMANTIC_CYCLE_MODE_CHANGED',
+        `This ${now} canned cycle reuses the ${kept} given under ${then}. What this controller does with that isn't known; the preview reads the number as ${now}, as LinuxCNC does. Give R and Z again after ${now}`,
+      );
+    }
     const x = get('X');
     const y = get('Y');
     // G90: R and Z are work Z levels. G91: R is relative to the initial level, and Z to R.
@@ -2220,6 +2243,8 @@ class Interpreter {
     this.frameCache = null;
     this.cycleR = r0;
     this.cycleZ = z0;
+    this.cycleRMode = rMode;
+    this.cycleZMode = zMode;
     if (q !== null) this.cycleQ = q;
     if (p !== null) this.cycleP = p;
     for (const l of ['X', 'Y', 'Z', 'R', 'Q', 'P', this.behaviour.cycleRepeat.letter]) used.add(l);
