@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Promotional Notions Pty Ltd trading as Woodpatch House & Garden
 // SPDX-License-Identifier: MIT
 
+import type { CustomInfo } from './custom.js';
 import { LINUXCNC_RULES, type ExpressionRules } from '../expr/rules.js';
 import { LINUXCNC_ARC_TOLERANCE } from '../interp/arcs.js';
 import { LINUXCNC_INTERPRETER_RULES, type InterpreterRules } from '../interp/rules.js';
@@ -20,6 +21,15 @@ export interface Dialect {
   readonly description: string;
   readonly expressions: ExpressionRules;
   readonly interpreter: InterpreterRules;
+  /**
+   * Built-in profiles only: goes up by one whenever `expressions` or `interpreter`
+   * changes, or what one of their values means does. A custom controller records it
+   * (ADR-0058), so that it can be told its base has changed. A test pins each revision
+   * to its rules.
+   */
+  readonly rulesRevision?: number;
+  /** Set by `customDialect`: this isn't a built-in controller. */
+  readonly custom?: CustomInfo;
 }
 
 /** LinuxCNC 2.9 (stable): its interpreter source is the reference for the whole core. */
@@ -27,6 +37,7 @@ export const LINUXCNC: Dialect = Object.freeze({
   id: 'linuxcnc-2.9',
   name: 'LinuxCNC 2.9',
   description: 'LinuxCNC 2.9 (stable), verified against its interpreter source.',
+  rulesRevision: 1,
   expressions: LINUXCNC_RULES,
   interpreter: LINUXCNC_INTERPRETER_RULES,
 });
@@ -40,6 +51,7 @@ export const GENERIC: Dialect = Object.freeze({
   name: 'Generic RS274/NGC',
   description:
     'Unknown controller: LinuxCNC 2.9 semantics, accepting every code the toolkit knows.',
+  rulesRevision: 1,
   expressions: LINUXCNC_RULES,
   interpreter: Object.freeze({ ...LINUXCNC_INTERPRETER_RULES, codes: null }),
 });
@@ -54,6 +66,7 @@ export const MASSO_G3: Dialect = Object.freeze({
   name: 'Masso G3 (v5.13)',
   description:
     'Masso G3 controller, firmware 5.13, from its documentation and a test on the machine.',
+  rulesRevision: 1,
   // No expressions at all (T10-T14); the rules are unused but keep the type simple.
   expressions: LINUXCNC_RULES,
   interpreter: Object.freeze({

@@ -11,6 +11,7 @@ package/dist/analysis/stock.d.ts
 package/dist/analysis/summary.d.ts
 package/dist/analysis/travel.d.ts
 package/dist/attribution.d.ts
+package/dist/dialect/custom.d.ts
 package/dist/dialect/index.d.ts
 package/dist/dialect/profiles.d.ts
 package/dist/expr/evaluate.d.ts

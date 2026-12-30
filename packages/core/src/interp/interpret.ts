@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Promotional Notions Pty Ltd trading as Woodpatch House & Garden
 // SPDX-License-Identifier: MIT
 
+import { customNote } from '../dialect/custom.js';
 import { evaluate, type ParameterReader } from '../expr/evaluate.js';
 import { parseExpression } from '../expr/parse.js';
 import { LINUXCNC_RULES, type ExpressionRules } from '../expr/rules.js';
@@ -52,7 +53,10 @@ const SEVERITY_RANK: Record<Severity, number> = { info: 0, warning: 1, error: 2 
  * Values are stored in millimetres.
  */
 export function interpret(program: Program, options: InterpretOptions = {}): InterpretResult {
-  return new Interpreter(options).run(program);
+  const result = new Interpreter(options).run(program);
+  // First, and outside the diagnostics cap: a custom controller is always named (ADR-0058).
+  const note = customNote(options.dialect);
+  return note ? { ...result, diagnostics: [note, ...result.diagnostics] } : result;
 }
 
 const AXIS_INDEX: Readonly<Record<Axis, number>> = { X: 0, Y: 1, Z: 2, A: 3, B: 4, C: 5 };
