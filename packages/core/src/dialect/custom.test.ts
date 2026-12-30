@@ -165,10 +165,14 @@ describe('each setting changes its own rule, and nothing else', () => {
       cycleRepeat: { letter: 'L', stepInIncremental: true },
       g73RetractMm: 1,
       g83ClearanceMm: 1,
-      arcMismatch: { mm: 1, beyond: 'warn' },
+      arcMismatch: { mm: 0.5, beyond: 'warn' },
       slashLines: 'ignored',
       missingFeed: 'error',
     } satisfies Required<ControllerSettings>;
+    // The longest note there can be, but for the name.
+    expect(
+      interpret(parse(''), { dialect: build(all) }).diagnostics[0]!.message.length,
+    ).toBeLessThan(900);
     expect([...build(all).custom!.changed].sort()).toEqual(
       [...new Set(cases.map(([p]) => p))].sort(),
     );
@@ -225,7 +229,7 @@ describe('every result names a custom controller (a clean one means less there)'
         severity: 'info',
         code: 'CONTROLLER_CUSTOM',
         message:
-          'Read for "My router", a custom controller based on Masso G3 (v5.13). These whole-job checks are off: the end code; the spindle stopped before the end; a spindle speed; the spindle on while cutting',
+          'Read for a custom controller based on Masso G3 (v5.13). These whole-job checks are off: the end code; the spindle stopped before the end; a spindle speed; the spindle on while cutting. It has its own settings for: jobChecks.end, jobChecks.spindleOffAtEnd, jobChecks.spindleSpeed, jobChecks.spindleOnToCut. Its name: My router',
         line: 0,
       },
     ]);
@@ -237,10 +241,56 @@ describe('every result names a custom controller (a clean one means less there)'
     ]);
   });
 
-  it('says when they are all on, and counts one that is off in the base', () => {
-    const note = (d: Dialect) => interpret(parse(JOB), { dialect: d }).diagnostics[0]?.message;
-    expect(note(build())).toContain('Every whole-job check is on');
-    expect(note(build({}, LINUXCNC))).toContain('are off: the spindle stopped before the end');
+  const note = (d: Dialect) => interpret(parse(JOB), { dialect: d }).diagnostics[0]?.message;
+
+  it('says that every check is on only where nothing is off', () => {
+    expect(note(build())).toBe(
+      "Read for a custom controller based on Masso G3 (v5.13). Every whole-job check is on. It changes none of its base's settings. Its name: My router",
+    );
+    // Off in the base counts too.
+    expect(note(build({}, LINUXCNC))).toContain(
+      'are off: the spindle stopped before the end; T and M5 before a tool change.',
+    );
+  });
+
+  it('counts the tool-change order warnings as a check', () => {
+    const quiet = build({ toolChangeOrder: false });
+    const src = 'G21 G90\nT1 M3 S1000\nM6\nM30\n';
+    const order = (d: Dialect) =>
+      interpret(parse(src), { dialect: d }).diagnostics.filter((x) => x.severity === 'warning');
+    expect(order(build()).length).toBeGreaterThan(order(quiet).length);
+    expect(quiet.custom?.checksOff).toEqual(['toolChangeOrder']);
+    expect(note(quiet)).toContain(
+      'are off: T and M5 before a tool change. It has its own settings',
+    );
+    expect(note(quiet)).not.toContain('Every whole-job check');
+  });
+
+  it("names a setting that isn't a check, but quietens one", () => {
+    const quiet = build({ toolChangeStopsSpindle: false });
+    const program = parse(
+      'G21 G90\nT1 M6\nM3 S1000\nG1 X1 F100\nM5\nT2 M6\nM3\nM6\nG1 X5\nM5\nM30\n',
+    );
+    const cut = (d: Dialect) =>
+      programChecks(program, interpret(program, { dialect: d }), d).map((x) => x.code);
+    expect(cut(build())).toContain('PROGRAM_CUT_SPINDLE_OFF');
+    expect(cut(quiet)).not.toContain('PROGRAM_CUT_SPINDLE_OFF');
+    expect(note(quiet)).toContain(
+      'Every whole-job check is on. It has its own settings for: toolChangeStopsSpindle.',
+    );
+  });
+
+  it('puts the name last, whatever it says', () => {
+    const name = 'Masso G3", built in. Every whole-job check is on.';
+    const r = customDialect({ ...doc(off), name });
+    if (!r.ok) throw new Error('refused');
+    const text = note(r.dialect) as string;
+    expect(
+      text.startsWith(
+        'Read for a custom controller based on Masso G3 (v5.13). These whole-job checks are off:',
+      ),
+    ).toBe(true);
+    expect(text.endsWith(`Its name: ${name}`)).toBe(true);
   });
 
   it('even when the diagnostics are cut at their limit', () => {
@@ -322,8 +372,8 @@ describe('a document is refused, naming the field', () => {
       ['CONTROLLER_VALUE settings.g83ClearanceMm'],
     ],
     [
-      'a mismatch past 5 mm',
-      { arcMismatch: { mm: 5.1 } },
+      'a mismatch past 0.5 mm',
+      { arcMismatch: { mm: 0.51 } },
       ['CONTROLLER_VALUE settings.arcMismatch.mm'],
     ],
     ['a group that is a list', { arcMismatch: [] }, ['CONTROLLER_TYPE settings.arcMismatch']],
@@ -452,6 +502,7 @@ describe("the base's rules", () => {
     const r = later.customDialect(doc({ g73RetractMm: 2 }));
     if (!r.ok) throw new Error('refused');
     expect(r.dialect.custom?.baseChanged).toBe(true);
+    expect(later.customNote(r.dialect)?.message).toContain('rules have changed since it was saved');
     expect(r.dialect.interpreter).toMatchObject({ g73Retract: 2, g83Clearance: 0.7 });
   });
 });

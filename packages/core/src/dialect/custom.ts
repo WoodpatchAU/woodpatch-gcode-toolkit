@@ -61,12 +61,13 @@ export interface CustomInfo {
   readonly base: { readonly id: string; readonly name: string };
   /** The base's rules have changed since the document was saved. */
   readonly baseChanged: boolean;
-  /** The settings the document changes, as paths, e.g. "jobChecks.end". */
+  /** The settings the document gives, as paths, e.g. "jobChecks.end". */
   readonly changed: readonly string[];
   /** The whole-job checks that are off, whether by the document or in the base. */
   readonly checksOff: readonly JobCheck[];
 }
-export type JobCheck = 'end' | 'spindleOffAtEnd' | 'spindleSpeed' | 'spindleOnToCut';
+export type JobCheck =
+  'end' | 'spindleOffAtEnd' | 'spindleSpeed' | 'spindleOnToCut' | 'toolChangeOrder';
 
 export interface ControllerProblem {
   readonly code:
@@ -130,7 +131,9 @@ const SETTINGS: Readonly<Record<string, Rule>> = {
   cycleRepeat: { fields: { letter: { oneOf: ['L', 'K'] }, stepInIncremental: YES_NO } },
   g73RetractMm: { mmUpTo: 50 },
   g83ClearanceMm: { mmUpTo: 50 },
-  arcMismatch: { fields: { mm: { mmUpTo: 5 }, beyond: { oneOf: ['error', 'warn'] } } },
+  // 0.5 mm is Masso's, the widest of the built-in ones. An arc up to 100 times the limit is
+  // drawn with a warning where `beyond` is 'warn', so a wider one would let wild arcs by.
+  arcMismatch: { fields: { mm: { mmUpTo: 0.5 }, beyond: { oneOf: ['error', 'warn'] } } },
   slashLines: { oneOf: ['switch', 'ignored'] },
   missingFeed: { oneOf: ['error', 'machine-rate'] },
 };
@@ -370,6 +373,7 @@ function build(
   if (programChecks.end === null) checksOff.push('end');
   for (const k of ['spindleOffAtEnd', 'spindleSpeed', 'spindleOnToCut'] as const)
     if (programChecks[k] === false) checksOff.push(k);
+  if (!interpreter.toolChangeChecks) checksOff.push('toolChangeOrder');
 
   return Object.freeze({
     id: `custom:${base.id}`,
@@ -391,6 +395,7 @@ const CHECK_NAMES: Readonly<Record<JobCheck, string>> = {
   spindleOffAtEnd: 'the spindle stopped before the end',
   spindleSpeed: 'a spindle speed',
   spindleOnToCut: 'the spindle on while cutting',
+  toolChangeOrder: 'T and M5 before a tool change',
 };
 
 /**
@@ -398,19 +403,26 @@ const CHECK_NAMES: Readonly<Record<JobCheck, string>> = {
  * With checks off, "no problems found" means less than it does for a built-in
  * controller, so the interpreter and the transforms add this themselves: whatever shows
  * their diagnostics shows it.
+ *
+ * It says what's off, then every setting the document gives: one that isn't a check can
+ * still quieten one (`toolChangeStopsSpindle`, a wider arc limit). The name comes last:
+ * it's a stranger's text, and could otherwise pass for the toolkit's own words. Its
+ * length is bounded: the settings are a fixed list, and a name has a limit.
  */
 export function customNote(dialect: Dialect | undefined): Diagnostic | null {
   const custom = dialect?.custom;
   if (!custom) return null;
-  const off = custom.checksOff.map((k) => CHECK_NAMES[k]);
-  return {
-    severity: 'info',
-    code: 'CONTROLLER_CUSTOM',
-    message: `Read for "${dialect.name}", a custom controller based on ${custom.base.name}. ${
-      off.length
-        ? `These whole-job checks are off: ${off.join('; ')}`
-        : 'Every whole-job check is on'
-    }`,
-    line: 0,
-  };
+  const { base, baseChanged, changed, checksOff } = custom;
+  const message = [
+    `Read for a custom controller based on ${base.name}.`,
+    checksOff.length
+      ? `These whole-job checks are off: ${checksOff.map((k) => CHECK_NAMES[k]).join('; ')}.`
+      : 'Every whole-job check is on.',
+    changed.length
+      ? `It has its own settings for: ${changed.join(', ')}.`
+      : "It changes none of its base's settings.",
+    ...(baseChanged ? ["Its base's rules have changed since it was saved."] : []),
+    `Its name: ${dialect.name}`,
+  ].join(' ');
+  return { severity: 'info', code: 'CONTROLLER_CUSTOM', message, line: 0 };
 }

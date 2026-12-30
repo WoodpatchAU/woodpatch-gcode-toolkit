@@ -4474,10 +4474,13 @@ text from a file.
   preview vouch for a line nobody has checked.
 - **Every result says so.** With checks turned off, a clean result means less than under a
   built-in controller. So the interpreter and the transforms put a note first
-  (`CONTROLLER_CUSTOM`): the controller's name, its base, and which whole-job checks are
-  off, including one that's off in the base. It's added in the core, outside the limit on
-  diagnostics, so whatever shows a result's diagnostics shows it. `Dialect.custom` carries
-  the same as data, with the settings changed.
+  (`CONTROLLER_CUSTOM`). It says the base; which whole-job checks are off, the tool-change
+  order warnings among them, and one that's off in the base too; every setting the
+  document gives, since one that isn't a check can still quieten one (a tool change that
+  doesn't stop the spindle, a wider arc limit); that the base has changed since, if it
+  has; and last the name, a stranger's text that could otherwise pass for the toolkit's.
+  It's added in the core, outside the limit on diagnostics, so whatever shows a result's
+  diagnostics shows it. `Dialect.custom` carries the same as data.
 - **A file somebody opens is a stranger's.** At most 16,384 bytes, checked before it's
   parsed; the strict parser (repeated keys refused); every object read by its own fields,
   so `__proto__` is just an unknown one. A name is 1 to 100 characters with no control,
@@ -4492,6 +4495,8 @@ order warnings, and M6 with no T; dwell units; the repeat letter and whether rep
 under G91; G73's back-off and G83's clearance; how far an arc's radii may differ, and
 whether more is an error; `/` lines; a feed move with no F. An arc limit given here is the
 limit: the base's extra allowance for a big radius (LinuxCNC's 0.1%) doesn't apply on top.
+It's at most 0.5 mm, Masso's own: with "warn", an arc off by up to 100 times the limit is
+still drawn, so a wider limit would draw a mistyped centre hundreds of millimetres out.
 
 **What can't, in version 1:** expression rules, G10, G28/G30, M66, subprograms, and an R
 kept across G90/G91. Each is a behaviour with its own code, not a value. They're the
