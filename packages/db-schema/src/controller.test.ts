@@ -42,7 +42,7 @@ describe('readController', () => {
   });
 
   it('refuses __proto__, at the top and in a group', () => {
-    expect(problems(TEXT.replace('{', '{"__proto__":{"a":1},'))).toEqual([
+    expect(problems(`{"__proto__":{"a":1},${TEXT.slice(1)}`)).toEqual([
       'CONTROLLER_UNKNOWN_FIELD ',
     ]);
     expect(problems(TEXT.replace('"dwellUnits"', '"__proto__"'))).toEqual([
