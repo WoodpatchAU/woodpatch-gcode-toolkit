@@ -59,9 +59,12 @@ const highlight = (n: number | null) => {
   viewer.highlightLine(n);
   plan.highlightLine(n);
 };
-// One worker script, written once here so the bundler emits it once: the loader, the
-// transform panel and the original's loader each run their own instance of it.
+// The reader's worker script, written once here so the bundler emits it once: the loader
+// and the original's loader (in the transform panel) each run their own instance of it.
 const makeWorker = () => new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
+// The transforms' script: fetched when the first transform runs, not with the page.
+const makeTransformWorker = () =>
+  new Worker(new URL('./transformWorker.ts', import.meta.url), { type: 'module' });
 const loader = new ProgramLoader(makeWorker);
 /** Marks the editor changes the page makes itself (a file opened, a transform). */
 const programmatic = Annotation.define<boolean>();
@@ -361,7 +364,7 @@ const panel = installTransformPanel(
     goToLine,
     fileName: () => currentName,
   },
-  makeWorker,
+  { reader: makeWorker, transforms: makeTransformWorker },
 );
 
 sampleSel.value = 'tux.ngc';

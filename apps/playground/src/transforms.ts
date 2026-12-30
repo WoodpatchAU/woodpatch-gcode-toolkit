@@ -11,8 +11,8 @@ import type {
 } from './transformTypes.js';
 
 /**
- * The transform panel (parcel 4e, ADR-0038). Transforms run in a worker (an instance
- * of the page's one worker script), so a big file doesn't freeze the page. Each one
+ * The transform panel (parcel 4e, ADR-0038). Transforms run in a worker (a script of
+ * their own, fetched on first use), so a big file doesn't freeze the page. Each one
  * applied goes on a history: undo, redo, a recipe to save, and the original drawn
  * faintly behind the result. A transform the core refuses changes nothing, and its
  * reasons are listed with their lines.
@@ -47,7 +47,13 @@ const TIMEOUT_MS = 120_000;
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
-export function installTransformPanel(host: PanelHost, makeWorker: () => Worker): Panel {
+/** Starts a worker of each kind: one reads programs (the original), one transforms. */
+export interface PanelWorkers {
+  readonly reader: () => Worker;
+  readonly transforms: () => Worker;
+}
+
+export function installTransformPanel(host: PanelHost, workers: PanelWorkers): Panel {
   const form = $<HTMLFormElement>('transform');
   const opSel = $<HTMLSelectElement>('op');
   const applyBtn = $<HTMLButtonElement>('apply');
@@ -65,8 +71,8 @@ export function installTransformPanel(host: PanelHost, makeWorker: () => Worker)
   const say = (m: string) => (statusEl.textContent = m);
 
   const history = new TransformHistory();
-  const runner = new TransformRunner(makeWorker);
-  const ghostLoader = new ProgramLoader(makeWorker);
+  const runner = new TransformRunner(workers.transforms);
+  const ghostLoader = new ProgramLoader(workers.reader);
   let busy = false;
   /**
    * What the ghost shows: the original's text and the dialect it was read in. Kept as two
