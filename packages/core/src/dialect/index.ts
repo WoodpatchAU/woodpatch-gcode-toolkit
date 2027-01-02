@@ -2,3 +2,14 @@
 // SPDX-License-Identifier: MIT
 
 export { DIALECTS, GENERIC, LINUXCNC, MASSO_G3, type Dialect } from './profiles.js';
+export {
+  CONTROLLER_FORMAT,
+  CONTROLLER_VERSION,
+  customDialect,
+  type ControllerDocument,
+  type ControllerProblem,
+  type ControllerResult,
+  type ControllerSettings,
+  type CustomInfo,
+  type JobCheck,
+} from './custom.js';

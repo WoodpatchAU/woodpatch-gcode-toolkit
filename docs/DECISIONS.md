@@ -2424,6 +2424,8 @@ Operator decisions on an external review's findings.
   7-day release-age gate), and closes Dependabot's PR, pointing to it. Version updates
   are handled the same way. Security updates are acted on within days.
   The first such pair: Dependabot's #67 (vite 8.3.3) is closed in favour of #70.
+  **Dependabot's PRs are never merged here.** If that ever changes, the sign-off
+  exemption first gets the check on who sent the event.
 - **Transitive security floors** go in `overrides` in `pnpm-workspace.yaml`, each with
   the advisory it answers, and come out once nothing resolves below them. The first:
   launch-editor ^2.14.2 (reached through @changesets/cli), alongside the vite update.
@@ -4423,3 +4425,85 @@ carry, and which lines run when a Masso `M66 … S<n>` may skip some.
   Masso M66 may skip, or a `/` line where block delete is a switch, that feeds or sets
   the feed is refused, and so is an M66 whose S isn't a count of lines. A plain override
   of every feed scales each F wherever it runs, so it isn't affected.
+
+## ADR-0058: Custom controllers
+
+**Status:** Accepted, 2026-12-30. Operator request (2026-09-28); the four choices marked
+"decided" were made in review on 2026-12-30, before the code.
+
+**Context.** The built-in profiles cover three controllers. Somebody with another one, or
+with a Masso set up differently, needs the preview, the whole-job checks and the
+transforms to follow theirs. The profile is already data (ADR-0023), so a custom
+controller is a document, not code.
+
+**Decision.** A custom controller is a small JSON document: a name, the built-in
+controller it's based on, and only the settings that differ.
+
+```json
+{
+  "format": "woodpatch-gcode-controller",
+  "version": 1,
+  "name": "Workshop router",
+  "base": { "id": "masso-g3-5.13", "rulesRevision": 1 },
+  "settings": { "dwellUnits": "seconds", "codes": { "accept": ["G64"] } }
+}
+```
+
+`customDialect(document)` in the core checks it and builds the dialect. It's the only way
+from one to the other. `readController(text)` in `@woodpatch/gcode-db` is the way in for
+text from a file.
+
+- **Differences, not a copy of every rule** (decided). So a corrected value in the base
+  reaches the custom controller too. A base's id names its firmware line, and a new
+  firmware line is a new id (ADR-0041), so a base can't turn into another controller.
+- **It can be told that its base has changed.** Each built-in profile has a
+  `rulesRevision`, which goes up whenever its rules do, and the document records the one
+  it was saved against. The result says when that's older than today's (`baseChanged`).
+  A test pins each revision to a hash of the profile's rules, so a rule can't change
+  without it. This is used rather than the toolkit's version, which also changes when no
+  rule has, and stays the same between releases when one has. A change to the
+  interpreter's own code, with every rule the same, isn't seen by the test: whoever makes
+  one that alters what a rule means raises the revision by hand.
+- **Refused, never repaired.** An unknown field, a value out of range, a base that's gone
+  or newer than this toolkit's, or a setting that doesn't fit its base refuses the whole
+  document, naming the field. It's never read as the base alone, and no setting is
+  dropped. An example that doesn't fit: `/` as a switch on a Masso-based controller. Its
+  M66 also skips lines, and the transforms don't check the two together (ADR-0034).
+- **Only codes the toolkit knows** can be accepted (decided). A maker's own M code stays
+  "not supported; line not run": marking one "accepted, does nothing" would have the
+  preview vouch for a line nobody has checked.
+- **Every result says so.** With checks turned off, a clean result means less than under a
+  built-in controller. So the interpreter and the transforms put a note first
+  (`CONTROLLER_CUSTOM`). It says the base; which whole-job checks are off, the tool-change
+  order warnings among them, and one that's off in the base too; every setting the
+  document gives, since one that isn't a check can still quieten one (a tool change that
+  doesn't stop the spindle, a wider arc limit); that the base has changed since, if it
+  has; and last the name, a stranger's text that could otherwise pass for the toolkit's.
+  It's added in the core, outside the limit on diagnostics, so whatever shows a result's
+  diagnostics shows it. `Dialect.custom` carries the same as data.
+- **A file somebody opens is a stranger's.** At most 16,384 bytes, checked before it's
+  parsed; the strict parser (repeated keys refused); every object read by its own fields,
+  so `__proto__` is just an unknown one. A name is 1 to 100 characters with no control,
+  format or separator characters, and is shown as text, never as markup. A refusal quotes
+  no value from the document but a known code, and a field's name is escaped and shortened.
+- **Not for pricing** (decided). The machine record and the estimate server take built-in
+  controllers only.
+
+**What can be set:** the codes accepted or refused; the end code, M5 before the end, a
+spindle speed, the spindle on while cutting; whether a tool change stops the spindle, its
+order warnings, and M6 with no T; dwell units; the repeat letter and whether repeats step
+under G91; G73's back-off and G83's clearance; how far an arc's radii may differ, and
+whether more is an error; `/` lines; a feed move with no F. An arc limit given here is the
+limit: the base's extra allowance for a big radius (LinuxCNC's 0.1%) doesn't apply on top.
+It's at most 0.5 mm, Masso's own: with "warn", an arc off by up to 100 times the limit is
+still drawn, so a wider limit would draw a mistyped centre hundreds of millimetres out.
+
+**What can't, in version 1:** expression rules, G10, G28/G30, M66, subprograms, and an R
+kept across G90/G91. Each is a behaviour with its own code, not a value. They're the
+base's.
+
+**Versioning.** Any change to the format, a new setting included, is a new version. The
+toolkit reads its own version and older ones, and refuses a newer one, saying so.
+
+**Consequences.** `@woodpatch/gcode-db` now depends on the core, where it had no
+dependency. Everything that uses it already has the core.

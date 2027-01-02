@@ -2,10 +2,17 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * @woodpatch/gcode-db: the machine record's format (ADR-0041), shared by the toolkit
- * and the applications that store records. Zero runtime dependencies.
+ * @woodpatch/gcode-db: the formats of stored documents, shared by the toolkit and the
+ * applications that store them: the machine record (ADR-0041) and the custom controller
+ * (ADR-0058). Its one dependency is the core.
  */
 
+export {
+  MAX_CONTROLLER_BYTES,
+  readController,
+  type ControllerTextProblem,
+  type ReadControllerResult,
+} from './controller.js';
 export {
   MAX_DEPTH,
   MAX_QUOTED_KEY,

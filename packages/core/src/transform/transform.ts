@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Promotional Notions Pty Ltd trading as Woodpatch House & Garden
 // SPDX-License-Identifier: MIT
 
+import { customNote } from '../dialect/custom.js';
 import { GENERIC, type Dialect } from '../dialect/profiles.js';
 import { editLine, parse, write, type LineEdit } from '../syntax/program.js';
 import type { Diagnostic, Line, Program, WordToken } from '../syntax/types.js';
@@ -45,7 +46,9 @@ export function transform(
   options: TransformOptions = {},
 ): TransformResult {
   const dialect = options.dialect ?? GENERIC;
-  const diagnostics: Diagnostic[] = [];
+  // Refused or not, the result names a custom controller first (ADR-0058).
+  const note = customNote(dialect);
+  const diagnostics: Diagnostic[] = note ? [note] : [];
   let current = program;
   for (const op of ops) {
     const bad = invalidOp(op);

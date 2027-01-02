@@ -5,8 +5,9 @@ SPDX-License-Identifier: MIT
 
 # @woodpatch/gcode-db
 
-The machine record's format (`docs/DECISIONS.md`, ADR-0041), shared by the toolkit and
-the applications that store machine records. Zero runtime dependencies.
+The formats of stored documents (`docs/DECISIONS.md`), shared by the toolkit and the
+applications that store them: the machine record (ADR-0041) and the custom controller
+(ADR-0058). Its one dependency is the core.
 
 - `readMachine(text)`: the whole path for a record's text as received: the
   16,384-byte cap, the strict parse, validation, and the content hash.
@@ -24,5 +25,8 @@ the applications that store machine records. Zero runtime dependencies.
 - Revisions: 2 adds `planner.rapidModel` (ADR-0048); 3 adds `positions` (`home`,
   `park`, `assumedWorkOffset`, ADR-0056). A record is validated strictly against the
   revision it states.
+- `readController(text)`: the whole path for a custom controller's text: the 16,384-byte
+  cap, the strict parse, and core's `customDialect`, which checks it and builds the
+  dialect.
 
 It stays `"private": true` until the release pipeline exists.
